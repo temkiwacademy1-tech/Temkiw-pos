@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Printer, Receipt as ReceiptIcon, X } from 'lucide-react';
+import { Download, FileText, Printer, Receipt as ReceiptIcon, Share2, X } from 'lucide-react';
 import {
   formatCurrency,
   formatCurrencyInt,
@@ -22,6 +22,137 @@ const PAYMENT_LABEL: Record<Receipt['paymentMethod'], string> = {
   card: 'บัตรเครดิต / เดบิต',
 };
 
+function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const width = 580;
+    const padX = 28;
+    const lineH = 28;
+
+    // Estimate height dynamically
+    const rows: Array<() => void> = [];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      reject(new Error('เบราว์เซอร์ไม่รองรับการสร้างรูปใบเสร็จ'));
+      return;
+    }
+
+    let y = 38;
+    const addCenterText = (text: string, font: string, gap = lineH, color = '#0f172a') => {
+      const yy = y;
+      rows.push(() => {
+        ctx.font = font;
+        ctx.fillStyle = color;
+        ctx.textAlign = 'center';
+        ctx.fillText(text, width / 2, yy);
+      });
+      y += gap;
+    };
+
+    const addPair = (left: string, right: string, bold = false, gap = lineH) => {
+      const yy = y;
+      rows.push(() => {
+        ctx.font = bold ? '700 20px sans-serif' : '400 18px sans-serif';
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'left';
+        ctx.fillText(left, padX, yy, width - padX * 2 - 140);
+        ctx.textAlign = 'right';
+        ctx.fillText(right, width - padX, yy);
+      });
+      y += gap;
+    };
+
+    const addDashedLine = (gap = 20) => {
+      const yy = y - 8;
+      rows.push(() => {
+        ctx.save();
+        ctx.strokeStyle = '#64748b';
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(padX, yy);
+        ctx.lineTo(width - padX, yy);
+        ctx.stroke();
+        ctx.restore();
+      });
+      y += gap;
+    };
+
+    addCenterText(settings.shopName.toUpperCase(), '700 26px sans-serif', 32);
+    if (settings.subtitle) addCenterText(settings.subtitle, '400 17px sans-serif', 24, '#334155');
+    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, '400 17px sans-serif', 24, '#334155');
+    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, '400 16px sans-serif', 24, '#334155');
+    y += 8;
+    addDashedLine();
+
+    if (receipt.status === 'voided') {
+      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', '700 20px sans-serif', 30, '#b91c1c');
+    }
+
+    addPair('เลขที่บิล:', receipt.receiptNo);
+    addPair('วันที่:', formatDateTimeThai(receipt.createdAt));
+    addPair('โต๊ะ:', receipt.tableName);
+    addPair('ลูกค้า:', receipt.customerName);
+    addPair('พนักงาน:', receipt.cashierName);
+    addDashedLine();
+
+    for (const line of receipt.lines) {
+      const qtySuffix = line.kind === 'product' ? ` x${line.quantity}` : '';
+      addPair(`${line.label}${qtySuffix}`, formatCurrency(line.total), true, 26);
+      if (line.detail) {
+        const yy = y - 2;
+        const detail = line.detail;
+        rows.push(() => {
+          ctx.font = '400 15px sans-serif';
+          ctx.fillStyle = '#475569';
+          ctx.textAlign = 'left';
+          ctx.fillText(detail, padX + 8, yy, width - padX * 2 - 16);
+        });
+        y += 22;
+      }
+    }
+    addDashedLine();
+
+    if (receipt.tableSubtotal > 0) addPair('รวมค่าโต๊ะ', formatCurrency(receipt.tableSubtotal));
+    if (receipt.itemsSubtotal > 0) addPair('รวมค่าสินค้า', formatCurrency(receipt.itemsSubtotal));
+    if (receipt.discountAmount > 0) {
+      addPair(
+        `ส่วนลด${receipt.discountNote ? ` (${receipt.discountNote})` : ''}`,
+        `-${formatCurrency(receipt.discountAmount)}`
+      );
+    }
+    addPair('ยอดสุทธิ', `฿${formatCurrency(receipt.grandTotal)}`, true, 34);
+    addDashedLine();
+
+    addPair('ชำระโดย:', PAYMENT_LABEL[receipt.paymentMethod]);
+    if (receipt.paymentMethod === 'cash') {
+      addPair('รับเงินมา:', `฿${formatCurrency(receipt.cashReceived)}`);
+      addPair('เงินทอน:', `฿${formatCurrency(receipt.changeAmount)}`);
+    }
+
+    if (settings.receiptFooter) {
+      y += 10;
+      addCenterText(settings.receiptFooter, '400 16px sans-serif', 28, '#334155');
+    }
+
+    canvas.width = width;
+    canvas.height = Math.max(360, y + 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (const draw of rows) {
+      draw();
+    }
+
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('ไม่สามารถสร้างรูปใบเสร็จได้'));
+        return;
+      }
+      resolve(blob);
+    }, 'image/png');
+  });
+}
+
 export function ReceiptPrintModal({
   receipt,
   settings,
@@ -29,6 +160,7 @@ export function ReceiptPrintModal({
 }: ReceiptPrintModalProps) {
   const [format, setFormat] = useState<PrintFormat>('80mm');
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
+  const [savingImage, setSavingImage] = useState(false);
 
   useEffect(() => {
     let el = document.getElementById('print-receipt-root');
@@ -40,7 +172,7 @@ export function ReceiptPrintModal({
     setPortalNode(el);
   }, []);
 
-  function handlePrint() {
+  useEffect(() => {
     const styleId = 'dynamic-receipt-page-style';
     let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
     if (!styleEl) {
@@ -52,28 +184,67 @@ export function ReceiptPrintModal({
       format === '80mm'
         ? '@page { size: 80mm auto; margin: 2mm; }'
         : '@page { size: A4 portrait; margin: 12mm; }';
+  }, [format]);
 
-    setTimeout(() => {
-      window.print();
-    }, 60);
+  function handlePrint() {
+    // Call synchronously inside user click so iOS Safari preserves gesture permission
+    window.print();
   }
+
+  async function handleShareOrDownloadImage() {
+    setSavingImage(true);
+    try {
+      const blob = await renderReceiptPngBlob(receipt, settings);
+      const fileName = `${receipt.receiptNo}.png`;
+      const file = new File([blob], fileName, { type: 'image/png' });
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({
+          files: [file],
+          title: `ใบเสร็จ ${receipt.receiptNo}`,
+        });
+        return;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      console.error('Export receipt image failed:', err);
+    } finally {
+      setSavingImage(false);
+    }
+  }
+
+  const canShareFiles =
+    typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   return (
     <>
-      <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-4 overflow-y-auto">
-        <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full overflow-hidden my-6 flex flex-col max-h-[92vh]">
+      <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+        <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full overflow-hidden my-4 flex flex-col max-h-[92vh]">
           {/* Modal Toolbar */}
-          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-display text-lg font-bold text-slate-900">
+              <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
                 ใบเสร็จรับเงิน · {receipt.receiptNo}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                เลือกรูปแบบกระดาษ 80 มม. หรือ A4 แล้วกดสั่งพิมพ์ได้ทันที
+                สั่งพิมพ์ 80 มม. / A4 หรือบันทึกรูปสลิปส่งต่อเข้าเครื่องพิมพ์บลูทูธ / LINE
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <div className="inline-flex p-1 bg-slate-100 rounded-lg border border-slate-200">
                 <button
                   type="button"
@@ -103,6 +274,20 @@ export function ReceiptPrintModal({
 
               <button
                 type="button"
+                disabled={savingImage}
+                onClick={handleShareOrDownloadImage}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                {canShareFiles ? (
+                  <Share2 className="w-4 h-4" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                {savingImage ? 'กำลังสร้างรูป...' : 'บันทึก / แชร์สลิป'}
+              </button>
+
+              <button
+                type="button"
                 onClick={handlePrint}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
               >
@@ -121,13 +306,13 @@ export function ReceiptPrintModal({
           </div>
 
           {/* Preview Canvas */}
-          <div className="flex-1 overflow-y-auto bg-slate-100 p-6 flex justify-center">
+          <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-6 flex justify-center">
             {format === '80mm' ? (
-              <div className="bg-white border border-slate-300 shadow-xs w-[320px] p-4 text-slate-950">
+              <div className="bg-white border border-slate-300 shadow-xs w-[320px] p-4 text-slate-950 h-fit">
                 <Thermal80mmDocument receipt={receipt} settings={settings} />
               </div>
             ) : (
-              <div className="bg-white border border-slate-300 shadow-xs w-full max-w-[760px] p-10 text-slate-950">
+              <div className="bg-white border border-slate-300 shadow-xs w-full max-w-[760px] p-6 sm:p-10 text-slate-950 h-fit">
                 <FormalA4Document receipt={receipt} settings={settings} />
               </div>
             )}
