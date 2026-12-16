@@ -34,7 +34,7 @@ service cloud.firestore {
 
     function isOwner() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'temkiwacademy1@gmail.com' ||
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'temkiwacademy1@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -44,8 +44,8 @@ service cloud.firestore {
         isOwner() ||
         (
           request.auth.token.email is string &&
-          exists(/databases/$(database)/documents/shopAccess/$(request.auth.token.email)) &&
-          get(/databases/$(database)/documents/shopAccess/$(request.auth.token.email)).data.isActive == true
+          exists(/databases/$(database)/documents/shopAccess/$(request.auth.token.email.lower())) &&
+          get(/databases/$(database)/documents/shopAccess/$(request.auth.token.email.lower())).data.isActive == true
         )
       );
     }
@@ -255,7 +255,7 @@ service cloud.firestore {
     // Staff Google Email Allowlist
     match /shopAccess/{email} {
       allow get: if isVerifiedUser() && isValidEmailKey(email) &&
-        (isOwner() || request.auth.token.email == email);
+        (isOwner() || (request.auth.token.email is string && request.auth.token.email.lower() == email));
       allow list: if isOwner() && resource.data.email is string;
       allow create: if isOwner() && isValidEmailKey(email) && isValidShopAccess(incoming(), email) &&
         incoming().addedByUid == request.auth.uid &&

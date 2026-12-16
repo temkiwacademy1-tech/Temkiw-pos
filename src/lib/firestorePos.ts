@@ -1090,7 +1090,8 @@ export const firestorePosApi = {
       paymentMethod: PaymentMethod;
       cashReceived: number;
     },
-    actor: { displayName: string; role: UserRole }
+    actor: { displayName: string; role: UserRole },
+    fallbackContext?: { table?: TableState | null; settings?: ShopSettings | null }
   ): Promise<Receipt> {
     const uid = getUidOrThrow();
     const tableRef = doc(db, 'tables', tableId);
@@ -1099,124 +1100,172 @@ export const firestorePosApi = {
     const receiptRef = doc(db, 'receipts', receiptId);
     const now = Date.now();
 
-    try {
-      const createdReceipt = await runTransaction(db, async (tx) => {
-        const tableSnap = await tx.get(tableRef);
-        const settingsSnap = await tx.get(settingsRef);
-        if (!tableSnap.exists()) throw new Error('ไม่พบโต๊ะที่ระบุ');
-        if (!settingsSnap.exists()) throw new Error('ไม่พบข้อมูลตั้งค่าร้าน');
+    const safeNonNeg = (v: unknown, fallback = 0): number => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fallback;
+    };
 
-        const table = tableSnap.data();
-        const s = settingsSnap.data();
+    const buildReceiptFromSnapshots = (
+      tableData: {
+        name: unknown;
+        hourlyRate: unknown;
+        status: unknown;
+        currentRoundNumber: unknown;
+        startedAt: unknown;
+        accumulatedMs: unknown;
+        carriedRounds: unknown;
+        pendingItems: unknown;
+        customerNote: unknown;
+      },
+      settingsData: {
+        minimumMinutes: unknown;
+        roundingStepBaht: unknown;
+        receiptSequenceDate?: unknown;
+        receiptSequenceCounter?: unknown;
+      },
+      useTimestampSeqFallback: boolean
+    ) => {
+      const accMs = safeNonNeg(tableData.accumulatedMs, 0);
+      const startedAtRaw = tableData.startedAt;
+      const startedAt =
+        startedAtRaw === null || startedAtRaw === undefined || !Number.isFinite(Number(startedAtRaw))
+          ? null
+          : Number(startedAtRaw);
 
-        const accMs = Number(table.accumulatedMs || 0);
-        const startedAt =
-          table.startedAt === null || table.startedAt === undefined ? null : Number(table.startedAt);
-        const activeElapsedMs =
-          table.status === 'running' && startedAt !== null
-            ? accMs + Math.max(0, now - startedAt)
-            : accMs;
+      let activeElapsedMs =
+        tableData.status === 'running' && startedAt !== null
+          ? accMs + Math.max(0, now - startedAt)
+          : accMs;
 
-        const hourlyRate = Number(table.hourlyRate || 0);
-        const minMins = Number(s.minimumMinutes || 0);
-        const roundStep = Number(s.roundingStepBaht || 1);
+      const carriedRounds = Array.isArray(tableData.carriedRounds)
+        ? (tableData.carriedRounds as CarriedRound[])
+        : [];
+      const pendingItems = Array.isArray(tableData.pendingItems)
+        ? (tableData.pendingItems as TableState['pendingItems'])
+        : [];
 
-        const lines: ReceiptItemLine[] = [];
-        let tableSubtotal = 0;
+      // Guard against slight clock skew when another device started a running table
+      if (
+        tableData.status === 'running' &&
+        activeElapsedMs <= 0 &&
+        carriedRounds.length === 0 &&
+        pendingItems.length === 0
+      ) {
+        activeElapsedMs = 1000;
+      }
 
-        const carriedRounds = Array.isArray(table.carriedRounds)
-          ? (table.carriedRounds as CarriedRound[])
-          : [];
-        for (const r of carriedRounds) {
-          lines.push({
-            kind: 'table_round',
-            label: `${String(table.name)} · รอบที่ ${r.roundNumber} (ยอดค้าง)`,
-            detail: `${formatDurationThai(r.durationMs)} @ ${r.hourlyRate} บ./ชม.${r.note ? ` · ${r.note}` : ''}`,
-            quantity: 1,
-            unitPrice: r.fee,
-            total: r.fee,
-          });
-          tableSubtotal += r.fee;
-        }
+      const hourlyRate = safeNonNeg(tableData.hourlyRate, 0);
+      const minMins = safeNonNeg(settingsData.minimumMinutes, 0);
+      const roundStepRaw = Number(settingsData.roundingStepBaht || 1);
+      const roundStep = [1, 5, 10].includes(roundStepRaw) ? roundStepRaw : 1;
+      const tableName = String(tableData.name || tableId).trim().slice(0, 80) || 'โต๊ะสนุกเกอร์';
 
-        if (activeElapsedMs > 0) {
-          const activeFee = calculateTableFee(activeElapsedMs, hourlyRate, minMins, roundStep);
-          lines.push({
-            kind: 'table_round',
-            label: `${String(table.name)} · รอบที่ ${Number(table.currentRoundNumber || 1)}`,
-            detail: `${formatDurationThai(activeElapsedMs)} @ ${hourlyRate} บ./ชม.`,
-            quantity: 1,
-            unitPrice: activeFee,
-            total: activeFee,
-          });
-          tableSubtotal += activeFee;
-        }
+      const lines: ReceiptItemLine[] = [];
+      let tableSubtotal = 0;
 
-        let itemsSubtotal = 0;
-        const pendingItems = Array.isArray(table.pendingItems)
-          ? (table.pendingItems as TableState['pendingItems'])
-          : [];
-        for (const item of pendingItems) {
-          const lineTotal = item.unitPrice * item.quantity;
-          lines.push({
-            kind: 'product',
-            label: item.name,
-            detail: item.category,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            total: lineTotal,
-          });
-          itemsSubtotal += lineTotal;
-        }
-
-        if (lines.length === 0) {
-          throw new Error('ไม่มีค่าโต๊ะหรือสินค้าค้างชำระสำหรับปิดบิล');
-        }
-
-        const rawTotal = tableSubtotal + itemsSubtotal;
-        const discountAmount = Math.max(0, Math.min(rawTotal, Number(payload.discountAmount || 0)));
-        const grandTotal = Math.max(0, rawTotal - discountAmount);
-        const paymentMethod: PaymentMethod = ['cash', 'transfer', 'card'].includes(
-          payload.paymentMethod
-        )
-          ? payload.paymentMethod
-          : 'cash';
-        const cashReceived =
-          paymentMethod === 'cash'
-            ? Math.max(grandTotal, Number(payload.cashReceived ?? grandTotal))
-            : grandTotal;
-        const changeAmount =
-          paymentMethod === 'cash' ? Math.max(0, cashReceived - grandTotal) : 0;
-
-        const stamp = formatDateStamp(now);
-        const nextCounter =
-          String(s.receiptSequenceDate || '') === stamp
-            ? Number(s.receiptSequenceCounter || 0) + 1
-            : 1;
-        const receiptNo = `TK-${stamp}-${String(nextCounter).padStart(4, '0')}`;
-        const customerName =
-          (payload.customerName || String(table.customerNote || '') || 'ลูกค้าทั่วไป')
-            .trim()
-            .slice(0, 100) || 'ลูกค้าทั่วไป';
-        const discountNote = (payload.discountNote || '').trim().slice(0, 120);
-
-        tx.update(settingsRef, {
-          receiptSequenceDate: stamp,
-          receiptSequenceCounter: nextCounter,
-          updatedByUid: uid,
-          updatedAt: serverTimestamp(),
+      for (const r of carriedRounds) {
+        const fee = safeNonNeg(r.fee, 0);
+        const dur = safeNonNeg(r.durationMs, 0);
+        const rRate = safeNonNeg(r.hourlyRate, hourlyRate);
+        const rNum = Math.max(1, Math.floor(safeNonNeg(r.roundNumber, 1)));
+        lines.push({
+          kind: 'table_round',
+          label: `${tableName} · รอบที่ ${rNum} (ยอดค้าง)`.slice(0, 120),
+          detail: `${formatDurationThai(dur)} @ ${rRate} บ./ชม.${r.note ? ` · ${String(r.note).slice(0, 60)}` : ''}`,
+          quantity: 1,
+          unitPrice: fee,
+          total: fee,
         });
+        tableSubtotal += fee;
+      }
 
-        tx.set(receiptRef, {
+      if (activeElapsedMs > 0) {
+        const activeFee = calculateTableFee(activeElapsedMs, hourlyRate, minMins, roundStep);
+        const curRound = Math.max(1, Math.floor(safeNonNeg(tableData.currentRoundNumber, 1)));
+        lines.push({
+          kind: 'table_round',
+          label: `${tableName} · รอบที่ ${curRound}`.slice(0, 120),
+          detail: `${formatDurationThai(activeElapsedMs)} @ ${hourlyRate} บ./ชม.`,
+          quantity: 1,
+          unitPrice: activeFee,
+          total: activeFee,
+        });
+        tableSubtotal += activeFee;
+      }
+
+      let itemsSubtotal = 0;
+      for (const item of pendingItems) {
+        const unitPrice = safeNonNeg(item.unitPrice, 0);
+        const quantity = Math.max(1, Math.floor(safeNonNeg(item.quantity, 1)));
+        const lineTotal = Math.round(unitPrice * quantity * 100) / 100;
+        lines.push({
+          kind: 'product',
+          label: String(item.name || 'สินค้า').trim().slice(0, 120) || 'สินค้า',
+          detail: String(item.category || '').trim().slice(0, 80),
+          quantity,
+          unitPrice,
+          total: lineTotal,
+        });
+        itemsSubtotal += lineTotal;
+      }
+
+      if (lines.length === 0) {
+        throw new Error('ไม่มีค่าโต๊ะหรือสินค้าค้างชำระสำหรับปิดบิล');
+      }
+
+      const rawTotal = Math.round((tableSubtotal + itemsSubtotal) * 100) / 100;
+      const requestedDiscount = safeNonNeg(payload.discountAmount, 0);
+      const discountAmount = Math.max(0, Math.min(rawTotal, requestedDiscount));
+      const grandTotal = Math.max(0, Math.round((rawTotal - discountAmount) * 100) / 100);
+      const paymentMethod: PaymentMethod = ['cash', 'transfer', 'card'].includes(
+        payload.paymentMethod
+      )
+        ? payload.paymentMethod
+        : 'cash';
+
+      const requestedCash = safeNonNeg(payload.cashReceived, grandTotal);
+      const cashReceived =
+        paymentMethod === 'cash' ? Math.max(grandTotal, requestedCash) : grandTotal;
+      const changeAmount =
+        paymentMethod === 'cash'
+          ? Math.max(0, Math.round((cashReceived - grandTotal) * 100) / 100)
+          : 0;
+
+      const stamp = formatDateStamp(now);
+      const nextCounter =
+        String(settingsData.receiptSequenceDate || '') === stamp
+          ? Math.min(999999, Math.max(1, Math.floor(safeNonNeg(settingsData.receiptSequenceCounter, 0)) + 1))
+          : 1;
+
+      const d = new Date(now);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      const receiptNo = useTimestampSeqFallback
+        ? `TK-${stamp}-${hh}${mm}${ss}`.slice(0, 40)
+        : `TK-${stamp}-${String(nextCounter).padStart(4, '0')}`.slice(0, 40);
+
+      const customerName =
+        String(payload.customerName || tableData.customerNote || 'ลูกค้าทั่วไป')
+          .trim()
+          .slice(0, 100) || 'ลูกค้าทั่วไป';
+      const discountNote = String(payload.discountNote || '').trim().slice(0, 120);
+      const cashierName = String(actor.displayName || '').trim().slice(0, 80) || 'พนักงาน';
+      const cashierRole: UserRole = actor.role === 'owner' ? 'owner' : 'staff';
+
+      return {
+        stamp,
+        nextCounter,
+        receiptDoc: {
           shopId: SHOP_ID,
           id: receiptId,
           receiptNo,
-          sourceType: 'table',
+          sourceType: 'table' as const,
           tableId,
-          tableName: String(table.name),
+          tableName,
           customerName,
-          cashierName: actor.displayName.slice(0, 80),
-          cashierRole: actor.role,
+          cashierName,
+          cashierRole,
           cashierUid: uid,
           lines: lines.slice(0, 100),
           tableSubtotal,
@@ -1227,13 +1276,113 @@ export const firestorePosApi = {
           paymentMethod,
           cashReceived,
           changeAmount,
-          status: 'paid',
+          status: 'paid' as const,
           createdAtMs: now,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        },
+        receiptObj: {
+          id: receiptId,
+          receiptNo,
+          sourceType: 'table' as const,
+          tableId,
+          tableName,
+          customerName,
+          cashierName,
+          cashierRole,
+          lines: lines.slice(0, 100),
+          tableSubtotal,
+          itemsSubtotal,
+          discountAmount,
+          discountNote,
+          grandTotal,
+          paymentMethod,
+          cashReceived,
+          changeAmount,
+          status: 'paid' as const,
+          createdAt: now,
+        } satisfies Receipt,
+      };
+    };
+
+    const isTransientFirestoreErr = (err: unknown): boolean => {
+      const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      return (
+        msg.includes('aborted') ||
+        msg.includes('unavailable') ||
+        msg.includes('deadline-exceeded') ||
+        msg.includes('failed-precondition') ||
+        msg.includes('client is offline') ||
+        msg.includes('failed to get document') ||
+        msg.includes('internal') ||
+        msg.includes('network')
+      );
+    };
+
+    let lastError: unknown = null;
+
+    // Primary path: atomic transaction with up to 3 automatic retries for contention/mobile blips
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const createdReceipt = await runTransaction(db, async (tx) => {
+          const tableSnap = await tx.get(tableRef);
+          const settingsSnap = await tx.get(settingsRef);
+          if (!tableSnap.exists()) throw new Error('ไม่พบโต๊ะที่ระบุ');
+          if (!settingsSnap.exists()) throw new Error('ไม่พบข้อมูลตั้งค่าร้าน');
+
+          const built = buildReceiptFromSnapshots(
+            tableSnap.data() as Parameters<typeof buildReceiptFromSnapshots>[0],
+            settingsSnap.data() as Parameters<typeof buildReceiptFromSnapshots>[1],
+            false
+          );
+
+          tx.update(settingsRef, {
+            receiptSequenceDate: built.stamp,
+            receiptSequenceCounter: built.nextCounter,
+            updatedByUid: uid,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(receiptRef, built.receiptDoc);
+
+          tx.update(tableRef, {
+            status: 'idle',
+            currentRoundNumber: 1,
+            startedAt: null,
+            accumulatedMs: 0,
+            carriedRounds: [],
+            pendingItems: [],
+            customerNote: '',
+            updatedAtMs: now,
+            updatedAt: serverTimestamp(),
+          });
+
+          return built.receiptObj;
         });
 
-        tx.update(tableRef, {
+        return createdReceipt;
+      } catch (err) {
+        lastError = err;
+        // Stop immediately on logical validation errors (e.g. empty bill) or permission errors
+        if (!isTransientFirestoreErr(err)) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 180 * (attempt + 1)));
+      }
+    }
+
+    // Fallback path: if runTransaction failed due to transient network/contention,
+    // commit receipt + table reset atomically via writeBatch without locking shopSettings/main
+    if (isTransientFirestoreErr(lastError) && fallbackContext?.table && fallbackContext?.settings) {
+      try {
+        const built = buildReceiptFromSnapshots(
+          fallbackContext.table,
+          fallbackContext.settings,
+          true
+        );
+        const batch = writeBatch(db);
+        batch.set(receiptRef, built.receiptDoc);
+        batch.update(tableRef, {
           status: 'idle',
           currentRoundNumber: 1,
           startedAt: null,
@@ -1244,35 +1393,23 @@ export const firestorePosApi = {
           updatedAtMs: now,
           updatedAt: serverTimestamp(),
         });
-
-        const receiptObj: Receipt = {
-          id: receiptId,
-          receiptNo,
-          sourceType: 'table',
-          tableId,
-          tableName: String(table.name),
-          customerName,
-          cashierName: actor.displayName,
-          cashierRole: actor.role,
-          lines,
-          tableSubtotal,
-          itemsSubtotal,
-          discountAmount,
-          discountNote,
-          grandTotal,
-          paymentMethod,
-          cashReceived,
-          changeAmount,
-          status: 'paid',
-          createdAt: now,
-        };
-        return receiptObj;
-      });
-
-      return createdReceipt;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `receipts/${receiptId}`);
+        await batch.commit();
+        return built.receiptObj;
+      } catch (batchErr) {
+        handleFirestoreError(batchErr, OperationType.WRITE, `receipts/${receiptId}`);
+      }
     }
+
+    if (
+      lastError instanceof Error &&
+      (lastError.message.includes('ไม่มีค่าโต๊ะ') ||
+        lastError.message.includes('ไม่พบโต๊ะ') ||
+        lastError.message.includes('ไม่พบข้อมูลตั้งค่าร้าน'))
+    ) {
+      throw lastError;
+    }
+
+    handleFirestoreError(lastError, OperationType.WRITE, `receipts/${receiptId}`);
   },
 
   async voidReceipt(

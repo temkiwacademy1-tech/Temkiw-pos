@@ -486,7 +486,7 @@ export function TablesWorkspace({
                 value={noteDraft}
                 onChange={(e) => setNoteDraft(e.target.value)}
                 onBlur={() => {
-                  if (noteDraft !== (selectedTable.customerNote || '')) {
+                  if (noteDraft.trim() !== (selectedTable.customerNote || '').trim()) {
                     onUpdateTableNote(selectedTable.id, noteDraft);
                   }
                 }}

@@ -161,6 +161,7 @@ export function ReceiptPrintModal({
   const [format, setFormat] = useState<PrintFormat>('80mm');
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
   const [savingImage, setSavingImage] = useState(false);
+  const [exportMessage, setExportMessage] = useState('');
 
   useEffect(() => {
     let el = document.getElementById('print-receipt-root');
@@ -187,15 +188,28 @@ export function ReceiptPrintModal({
   }, [format]);
 
   function handlePrint() {
+    setExportMessage('');
     // Call synchronously inside user click so iOS Safari preserves gesture permission
     window.print();
   }
 
+  function triggerBlobDownload(blob: Blob, fileName: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
   async function handleShareOrDownloadImage() {
     setSavingImage(true);
+    setExportMessage('');
     try {
       const blob = await renderReceiptPngBlob(receipt, settings);
-      const fileName = `${receipt.receiptNo}.png`;
+      const fileName = `${receipt.receiptNo || 'receipt'}.png`;
       const file = new File([blob], fileName, { type: 'image/png' });
 
       if (
@@ -203,24 +217,23 @@ export function ReceiptPrintModal({
         typeof navigator.canShare === 'function' &&
         navigator.canShare({ files: [file] })
       ) {
-        await navigator.share({
-          files: [file],
-          title: `ใบเสร็จ ${receipt.receiptNo}`,
-        });
-        return;
+        try {
+          await navigator.share({
+            files: [file],
+            title: `ใบเสร็จ ${receipt.receiptNo}`,
+          });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === 'AbortError') return;
+          // Fall back to direct file download if Share API is blocked in webview/iframe
+        }
       }
 
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerBlobDownload(blob, fileName);
+      setExportMessage('ดาวน์โหลดรูปสลิปใบเสร็จแล้ว');
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
       console.error('Export receipt image failed:', err);
+      setExportMessage('ไม่สามารถสร้างรูปสลิปได้ กรุณาลองกดสั่งพิมพ์แทน');
     } finally {
       setSavingImage(false);
     }
@@ -242,6 +255,9 @@ export function ReceiptPrintModal({
               <p className="text-xs text-slate-500 mt-0.5">
                 สั่งพิมพ์ 80 มม. / A4 หรือบันทึกรูปสลิปส่งต่อเข้าเครื่องพิมพ์บลูทูธ / LINE
               </p>
+              {exportMessage && (
+                <p className="text-xs font-medium text-blue-700 mt-1">{exportMessage}</p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">

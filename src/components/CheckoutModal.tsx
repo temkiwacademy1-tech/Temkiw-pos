@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Banknote, CreditCard, QrCode, X } from 'lucide-react';
 import {
   calculateTableFee,
@@ -6,6 +6,7 @@ import {
   formatCurrencyInt,
   formatDurationThai,
 } from '../lib/billing.ts';
+import { formatFriendlyFirestoreError } from '../lib/firebase.ts';
 import type {
   PaymentMethod,
   Product,
@@ -56,6 +57,7 @@ export function CheckoutModal({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [cashReceivedInput, setCashReceivedInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
 
   const summary = useMemo(() => {
@@ -82,7 +84,7 @@ export function CheckoutModal({
         carriedFee,
         tableTotal: activeFee + carriedFee,
         itemsTotal: itemsFee,
-        rawTotal: activeFee + carriedFee + itemsFee,
+        rawTotal: Math.round((activeFee + carriedFee + itemsFee) * 100) / 100,
       };
     }
 
@@ -105,28 +107,46 @@ export function CheckoutModal({
       carriedFee: 0,
       tableTotal: 0,
       itemsTotal,
-      rawTotal: itemsTotal,
+      rawTotal: Math.round(itemsTotal * 100) / 100,
       walkInResolved: resolved,
     };
   }, [mode, table, walkInItems, products, settings, snapshotNow]);
 
+  const rawDiscountNum = Number(discountAmount);
   const numericDiscount = Math.max(
     0,
-    Math.min(summary.rawTotal, Number(discountAmount) || 0)
+    Math.min(
+      summary.rawTotal,
+      Number.isFinite(rawDiscountNum) ? Math.round(rawDiscountNum * 100) / 100 : 0
+    )
   );
-  const grandTotal = Math.max(0, summary.rawTotal - numericDiscount);
+  const grandTotal = Math.max(0, Math.round((summary.rawTotal - numericDiscount) * 100) / 100);
+  const rawCashNum = Number(cashReceivedInput);
   const parsedCash =
-    cashReceivedInput.trim() === '' ? grandTotal : Number(cashReceivedInput) || 0;
-  const changeAmount = paymentMethod === 'cash' ? Math.max(0, parsedCash - grandTotal) : 0;
-  const cashInsufficient = paymentMethod === 'cash' && parsedCash < grandTotal;
+    cashReceivedInput.trim() === ''
+      ? grandTotal
+      : Number.isFinite(rawCashNum)
+        ? Math.round(rawCashNum * 100) / 100
+        : 0;
+  const changeAmount =
+    paymentMethod === 'cash'
+      ? Math.max(0, Math.round((parsedCash - grandTotal) * 100) / 100)
+      : 0;
+  const cashInsufficient = paymentMethod === 'cash' && parsedCash + 0.001 < grandTotal;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError('');
+    if (mode === 'table' && !table) {
+      setError('ไม่พบข้อมูลโต๊ะ กรุณาปิดหน้าต่างนี้แล้วลองใหม่');
+      return;
+    }
     if (cashInsufficient) {
       setError('ยอดเงินที่รับมาน้อยกว่ายอดสุทธิที่ต้องชำระ');
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const payload = {
@@ -134,7 +154,7 @@ export function CheckoutModal({
         discountAmount: numericDiscount,
         discountNote: discountNote.trim(),
         paymentMethod,
-        cashReceived: paymentMethod === 'cash' ? parsedCash : grandTotal,
+        cashReceived: paymentMethod === 'cash' ? Math.max(grandTotal, parsedCash) : grandTotal,
       };
       if (mode === 'table') {
         await onConfirmTableCheckout(payload);
@@ -142,7 +162,9 @@ export function CheckoutModal({
         await onConfirmWalkInCheckout({ items: walkInItems, ...payload });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ไม่สามารถออกใบเสร็จได้');
+      setError(formatFriendlyFirestoreError(err, 'ไม่สามารถออกใบเสร็จได้ กรุณากดลองใหม่อีกครั้ง'));
+    } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }

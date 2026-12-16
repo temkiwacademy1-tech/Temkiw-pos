@@ -17,7 +17,7 @@ import { ReceiptPrintModal } from './components/ReceiptPrintModal.tsx';
 import { ReceiptsHistoryView } from './components/ReceiptsHistoryView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { TablesWorkspace } from './components/TablesWorkspace.tsx';
-import { auth, testConnection } from './lib/firebase.ts';
+import { auth, formatFriendlyFirestoreError, testConnection } from './lib/firebase.ts';
 import {
   firestorePosApi,
   resolveCloudAccess,
@@ -73,19 +73,11 @@ export default function App() {
   const [activeReceipt, setActiveReceipt] = useState<Receipt | null>(null);
 
   const showError = useCallback((err: unknown) => {
-    let message = 'เกิดข้อผิดพลาด';
-    if (err instanceof Error) {
-      try {
-        const parsed = JSON.parse(err.message) as { error?: string };
-        message = parsed?.error || err.message;
-      } catch {
-        message = err.message;
-      }
-    }
+    const message = formatFriendlyFirestoreError(err, 'เกิดข้อผิดพลาด');
     setToastError(message);
     setTimeout(() => {
       setToastError((prev) => (prev === message ? '' : prev));
-    }, 5000);
+    }, 6000);
   }, []);
 
   const refreshAccessState = useCallback(
@@ -578,10 +570,15 @@ export default function App() {
             cashReceived: number;
           }) => {
             const receipt = await runAction(() =>
-              firestorePosApi.checkoutTable(checkoutTableId, payload, {
-                displayName: effectiveDisplayName,
-                role: effectiveRole,
-              })
+              firestorePosApi.checkoutTable(
+                checkoutTableId,
+                payload,
+                {
+                  displayName: effectiveDisplayName,
+                  role: effectiveRole,
+                },
+                { table: checkoutTable, settings }
+              )
             );
             setCheckoutTableId(null);
             setActiveReceipt(receipt);
