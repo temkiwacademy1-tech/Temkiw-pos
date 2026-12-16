@@ -1,0 +1,6 @@
+{
+  "name": "TEMKIW ACADEMY POS",
+  "description": "ระบบจัดการโต๊ะสนุกเกอร์ จับเวลาโต๊ะ ค้างยอดเปิดรอบใหม่ สินค้าค้างชำระ สต็อกสินค้า และออกใบเสร็จ 80 มม. / A4 สำหรับร้าน TEMKIW ACADEMY",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

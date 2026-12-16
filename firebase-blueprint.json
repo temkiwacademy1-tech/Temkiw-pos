@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized shop owner/admin UID mapped in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "ShopAccess": {
+      "title": "ShopAccess",
+      "description": "Google account email allowlist entry for shop staff.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["staff", "owner"], "maxLength": 16 },
+        "isActive": { "type": "boolean" },
+        "addedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "isActive", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "ShopSettingsDoc": {
+      "title": "ShopSettingsDoc",
+      "description": "Shop profile, receipt configuration, and receipt sequence state.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "shopName": { "type": "string", "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "taxId": { "type": "string", "maxLength": 40 },
+        "promptPayId": { "type": "string", "maxLength": 40 },
+        "receiptFooter": { "type": "string", "maxLength": 160 },
+        "minimumMinutes": { "type": "number" },
+        "roundingStepBaht": { "type": "number" },
+        "ownerDisplayName": { "type": "string", "maxLength": 80 },
+        "receiptSequenceDate": { "type": "string", "maxLength": 16 },
+        "receiptSequenceCounter": { "type": "number" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "shopName",
+        "subtitle",
+        "address",
+        "phone",
+        "taxId",
+        "promptPayId",
+        "receiptFooter",
+        "minimumMinutes",
+        "roundingStepBaht",
+        "ownerDisplayName",
+        "receiptSequenceDate",
+        "receiptSequenceCounter",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OwnerSecurityDoc": {
+      "title": "OwnerSecurityDoc",
+      "description": "Owner-only terminal unlock PIN hash.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "ownerDisplayName": { "type": "string", "maxLength": 80 },
+        "pinHash": { "type": "string", "maxLength": 200 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "ownerDisplayName", "pinHash", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "StaffMemberDoc": {
+      "title": "StaffMemberDoc",
+      "description": "POS terminal staff profile with salted PIN hash.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "username": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]+$", "maxLength": 40 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["staff"], "maxLength": 16 },
+        "isActive": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 200 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "id",
+        "username",
+        "displayName",
+        "role",
+        "isActive",
+        "pinHash",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TableDoc": {
+      "title": "TableDoc",
+      "description": "Live snooker table session, timer state, carried rounds, and pending items.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["standard", "electric", "vip"], "maxLength": 16 },
+        "hourlyRate": { "type": "number" },
+        "status": { "type": "string", "enum": ["idle", "running", "paused"], "maxLength": 16 },
+        "currentRoundNumber": { "type": "number" },
+        "startedAt": { "type": "number" },
+        "accumulatedMs": { "type": "number" },
+        "carriedRounds": { "type": "array" },
+        "pendingItems": { "type": "array" },
+        "customerNote": { "type": "string", "maxLength": 120 },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "id",
+        "name",
+        "category",
+        "hourlyRate",
+        "status",
+        "currentRoundNumber",
+        "accumulatedMs",
+        "carriedRounds",
+        "pendingItems",
+        "customerNote",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductDoc": {
+      "title": "ProductDoc",
+      "description": "Menu item or service available to add to tables.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "sku": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 50 },
+        "price": { "type": "number" },
+        "cost": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "trackStock": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "id",
+        "sku",
+        "name",
+        "category",
+        "price",
+        "cost",
+        "stock",
+        "minStock",
+        "trackStock",
+        "isActive",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReceiptDoc": {
+      "title": "ReceiptDoc",
+      "description": "Paid or voided checkout receipt for 80mm / A4 printing and history.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "pattern": "^temkiw-academy$", "maxLength": 32 },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 64 },
+        "receiptNo": { "type": "string", "maxLength": 40 },
+        "sourceType": { "type": "string", "enum": ["table", "walkin"], "maxLength": 16 },
+        "tableId": { "type": "string", "maxLength": 64 },
+        "tableName": { "type": "string", "maxLength": 80 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "cashierName": { "type": "string", "maxLength": 80 },
+        "cashierRole": { "type": "string", "enum": ["owner", "staff"], "maxLength": 16 },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "lines": { "type": "array" },
+        "tableSubtotal": { "type": "number" },
+        "itemsSubtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "discountNote": { "type": "string", "maxLength": 120 },
+        "grandTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "transfer", "card"], "maxLength": 16 },
+        "cashReceived": { "type": "number" },
+        "changeAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "voided"], "maxLength": 16 },
+        "voidReason": { "type": "string", "maxLength": 160 },
+        "voidedBy": { "type": "string", "maxLength": 80 },
+        "voidedAtMs": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId",
+        "id",
+        "receiptNo",
+        "sourceType",
+        "tableName",
+        "customerName",
+        "cashierName",
+        "cashierRole",
+        "cashierUid",
+        "lines",
+        "tableSubtotal",
+        "itemsSubtotal",
+        "discountAmount",
+        "discountNote",
+        "grandTotal",
+        "paymentMethod",
+        "cashReceived",
+        "changeAmount",
+        "status",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Shop administrator accounts."
+    },
+    "/shopAccess/{email}": {
+      "schema": { "$ref": "#/entities/ShopAccess" },
+      "description": "Authorized Google account emails allowed to access the POS."
+    },
+    "/shopSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/ShopSettingsDoc" },
+      "description": "Shop profile, billing rules, and receipt counter."
+    },
+    "/ownerSecurity/{docId}": {
+      "schema": { "$ref": "#/entities/OwnerSecurityDoc" },
+      "description": "Owner-only terminal PIN hash."
+    },
+    "/staffMembers/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMemberDoc" },
+      "description": "Staff accounts for shared POS terminal login."
+    },
+    "/tables/{tableId}": {
+      "schema": { "$ref": "#/entities/TableDoc" },
+      "description": "Live state for tables 1-6."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductDoc" },
+      "description": "Products and services menu."
+    },
+    "/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/ReceiptDoc" },
+      "description": "Paid and voided receipt history."
+    }
+  }
+}

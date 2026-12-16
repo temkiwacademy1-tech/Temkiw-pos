@@ -1,0 +1,400 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(email) {
+      return email is string && email.size() >= 3 && email.size() <= 160 && email.matches('^[a-zA-Z0-9_.+\\-@]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'temkiwacademy1@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isShopStaff() {
+      return isVerifiedUser() && (
+        isOwner() ||
+        (
+          request.auth.token.email is string &&
+          exists(/databases/$(database)/documents/shopAccess/$(request.auth.token.email)) &&
+          get(/databases/$(database)/documents/shopAccess/$(request.auth.token.email)).data.isActive == true
+        )
+      );
+    }
+
+    // Validation Helpers (Anti-Update-Gap)
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShopAccess(data, emailKey) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'isActive', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        data.email == emailKey &&
+        isValidEmailKey(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role in ['staff', 'owner'] &&
+        data.isActive is bool &&
+        isValidId(data.addedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShopSettings(data) {
+      return data.keys().hasAll([
+          'shopId', 'shopName', 'subtitle', 'address', 'phone', 'taxId', 'promptPayId',
+          'receiptFooter', 'minimumMinutes', 'roundingStepBaht', 'ownerDisplayName',
+          'receiptSequenceDate', 'receiptSequenceCounter', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopId', 'shopName', 'subtitle', 'address', 'phone', 'taxId', 'promptPayId',
+          'receiptFooter', 'minimumMinutes', 'roundingStepBaht', 'ownerDisplayName',
+          'receiptSequenceDate', 'receiptSequenceCounter', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopId == 'temkiw-academy' &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80 &&
+        data.subtitle is string && data.subtitle.size() <= 120 &&
+        data.address is string && data.address.size() <= 200 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.taxId is string && data.taxId.size() <= 40 &&
+        data.promptPayId is string && data.promptPayId.size() <= 40 &&
+        data.receiptFooter is string && data.receiptFooter.size() <= 160 &&
+        data.minimumMinutes is number && data.minimumMinutes >= 0 && data.minimumMinutes <= 240 &&
+        data.roundingStepBaht in [1, 5, 10] &&
+        data.ownerDisplayName is string && data.ownerDisplayName.size() >= 1 && data.ownerDisplayName.size() <= 80 &&
+        data.receiptSequenceDate is string && data.receiptSequenceDate.size() <= 16 &&
+        data.receiptSequenceCounter is number && data.receiptSequenceCounter >= 0 && data.receiptSequenceCounter <= 999999 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerSecurity(data) {
+      return data.keys().hasAll(['shopId', 'ownerDisplayName', 'pinHash', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['shopId', 'ownerDisplayName', 'pinHash', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.shopId == 'temkiw-academy' &&
+        data.ownerDisplayName is string && data.ownerDisplayName.size() >= 1 && data.ownerDisplayName.size() <= 80 &&
+        data.pinHash is string && data.pinHash.size() >= 8 && data.pinHash.size() <= 200 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffMember(data, staffId) {
+      return data.keys().hasAll(['shopId', 'id', 'username', 'displayName', 'role', 'isActive', 'pinHash', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['shopId', 'id', 'username', 'displayName', 'role', 'isActive', 'pinHash', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        data.shopId == 'temkiw-academy' &&
+        data.id == staffId &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.-]+$') &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role == 'staff' &&
+        data.isActive is bool &&
+        data.pinHash is string && data.pinHash.size() >= 8 && data.pinHash.size() <= 200 &&
+        data.createdAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTable(data, tableId) {
+      return data.keys().hasAll([
+          'shopId', 'id', 'name', 'category', 'hourlyRate', 'status',
+          'currentRoundNumber', 'startedAt', 'accumulatedMs', 'carriedRounds',
+          'pendingItems', 'customerNote', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopId', 'id', 'name', 'category', 'hourlyRate', 'status',
+          'currentRoundNumber', 'startedAt', 'accumulatedMs', 'carriedRounds',
+          'pendingItems', 'customerNote', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopId == 'temkiw-academy' &&
+        data.id == tableId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.category in ['standard', 'electric', 'vip'] &&
+        data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 50000 &&
+        data.status in ['idle', 'running', 'paused'] &&
+        data.currentRoundNumber is number && data.currentRoundNumber >= 1 && data.currentRoundNumber <= 9999 &&
+        (data.startedAt == null || (data.startedAt is number && data.startedAt >= 0)) &&
+        data.accumulatedMs is number && data.accumulatedMs >= 0 &&
+        data.carriedRounds is list && data.carriedRounds.size() <= 40 &&
+        (data.carriedRounds.size() == 0 || data.carriedRounds[0] is map) &&
+        data.pendingItems is list && data.pendingItems.size() <= 80 &&
+        (data.pendingItems.size() == 0 || data.pendingItems[0] is map) &&
+        data.customerNote is string && data.customerNote.size() <= 120 &&
+        data.updatedAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'shopId', 'id', 'sku', 'name', 'category', 'price', 'cost',
+          'stock', 'minStock', 'trackStock', 'isActive', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopId', 'id', 'sku', 'name', 'category', 'price', 'cost',
+          'stock', 'minStock', 'trackStock', 'isActive', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopId == 'temkiw-academy' &&
+        data.id == productId &&
+        isValidId(data.id) &&
+        data.sku is string && data.sku.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.price is number && data.price >= 0 && data.price <= 1000000 &&
+        data.cost is number && data.cost >= 0 && data.cost <= 1000000 &&
+        data.stock is number && data.stock >= 0 &&
+        data.minStock is number && data.minStock >= 0 &&
+        data.trackStock is bool &&
+        data.isActive is bool &&
+        data.updatedAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(data, receiptId) {
+      return data.keys().hasAll([
+          'shopId', 'id', 'receiptNo', 'sourceType', 'tableId', 'tableName',
+          'customerName', 'cashierName', 'cashierRole', 'cashierUid', 'lines',
+          'tableSubtotal', 'itemsSubtotal', 'discountAmount', 'discountNote',
+          'grandTotal', 'paymentMethod', 'cashReceived', 'changeAmount',
+          'status', 'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shopId', 'id', 'receiptNo', 'sourceType', 'tableId', 'tableName',
+          'customerName', 'cashierName', 'cashierRole', 'cashierUid', 'lines',
+          'tableSubtotal', 'itemsSubtotal', 'discountAmount', 'discountNote',
+          'grandTotal', 'paymentMethod', 'cashReceived', 'changeAmount',
+          'status', 'voidReason', 'voidedBy', 'voidedAtMs', 'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.shopId == 'temkiw-academy' &&
+        data.id == receiptId &&
+        isValidId(data.id) &&
+        data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 40 &&
+        data.sourceType in ['table', 'walkin'] &&
+        (data.tableId == null || (data.tableId is string && data.tableId.size() <= 64)) &&
+        data.tableName is string && data.tableName.size() >= 1 && data.tableName.size() <= 80 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80 &&
+        data.cashierRole in ['owner', 'staff'] &&
+        isValidId(data.cashierUid) &&
+        data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100 &&
+        data.lines[0] is map &&
+        data.tableSubtotal is number && data.tableSubtotal >= 0 &&
+        data.itemsSubtotal is number && data.itemsSubtotal >= 0 &&
+        data.discountAmount is number && data.discountAmount >= 0 &&
+        data.discountNote is string && data.discountNote.size() <= 120 &&
+        data.grandTotal is number && data.grandTotal >= 0 &&
+        data.paymentMethod in ['cash', 'transfer', 'card'] &&
+        data.cashReceived is number && data.cashReceived >= 0 &&
+        data.changeAmount is number && data.changeAmount >= 0 &&
+        data.status in ['paid', 'voided'] &&
+        (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 160)) &&
+        (!('voidedBy' in data) || (data.voidedBy is string && data.voidedBy.size() <= 80)) &&
+        (!('voidedAtMs' in data) || (data.voidedAtMs is number && data.voidedAtMs >= 0)) &&
+        data.createdAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Connection Probe
+    match /test/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId);
+    }
+
+    // Admin Registry
+    match /admins/{userId} {
+      allow get: if isOwner() && isValidId(userId);
+      allow list: if isOwner() && resource.data.uid is string;
+      allow create: if isOwner() && isValidId(userId) && isValidAdminUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidId(userId) && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isOwner() && isValidId(userId);
+    }
+
+    // Staff Google Email Allowlist
+    match /shopAccess/{email} {
+      allow get: if isVerifiedUser() && isValidEmailKey(email) &&
+        (isOwner() || request.auth.token.email == email);
+      allow list: if isOwner() && resource.data.email is string;
+      allow create: if isOwner() && isValidEmailKey(email) && isValidShopAccess(incoming(), email) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidEmailKey(email) && isValidShopAccess(incoming(), email) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'addedByUid', 'updatedAt']);
+      allow delete: if isOwner() && isValidEmailKey(email);
+    }
+
+    // Shop Settings & Receipt Sequence
+    match /shopSettings/{settingId} {
+      allow get: if isShopStaff() && isValidId(settingId);
+      allow create: if isOwner() && isValidId(settingId) && settingId == 'main' &&
+        isValidShopSettings(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isShopStaff() && isValidId(settingId) && settingId == 'main' &&
+        isValidShopSettings(incoming()) &&
+        incoming().shopId == existing().shopId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          isOwner() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'receiptSequenceDate', 'receiptSequenceCounter', 'updatedByUid', 'updatedAt'
+          ])
+        );
+    }
+
+    // Owner Terminal PIN Hash (Strictly Owner-Only)
+    match /ownerSecurity/{docId} {
+      allow get: if isOwner() && isValidId(docId);
+      allow create: if isOwner() && isValidId(docId) && docId == 'pin' &&
+        isValidOwnerSecurity(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidId(docId) && docId == 'pin' &&
+        isValidOwnerSecurity(incoming()) &&
+        incoming().shopId == existing().shopId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['ownerDisplayName', 'pinHash', 'updatedByUid', 'updatedAt']);
+    }
+
+    // Staff Terminal Profiles (Owner-Only Management)
+    match /staffMembers/{staffId} {
+      allow get: if isOwner() && isValidId(staffId);
+      allow list: if isOwner() && resource.data.shopId == 'temkiw-academy';
+      allow create: if isOwner() && isValidId(staffId) && isValidStaffMember(incoming(), staffId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidId(staffId) && isValidStaffMember(incoming(), staffId) &&
+        incoming().id == existing().id &&
+        incoming().shopId == existing().shopId &&
+        incoming().username == existing().username &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'isActive', 'pinHash', 'updatedAt']);
+      allow delete: if isOwner() && isValidId(staffId);
+    }
+
+    // Tables 1-6 Live State
+    match /tables/{tableId} {
+      allow get: if isShopStaff() && isValidId(tableId);
+      allow list: if isShopStaff() && resource.data.shopId == 'temkiw-academy';
+      allow create: if isOwner() && isValidId(tableId) && isValidTable(incoming(), tableId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isShopStaff() && isValidId(tableId) && isValidTable(incoming(), tableId) &&
+        incoming().id == existing().id &&
+        incoming().shopId == existing().shopId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Owner updates table rate or display name
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'hourlyRate', 'category', 'updatedAtMs', 'updatedAt'
+          ])) ||
+          // Action 2: Staff or Owner operates timer, note, carry-over, pending items, or checkout reset
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'currentRoundNumber', 'startedAt', 'accumulatedMs',
+            'carriedRounds', 'pendingItems', 'customerNote', 'updatedAtMs', 'updatedAt'
+          ])
+        );
+    }
+
+    // Products & Services Menu
+    match /products/{productId} {
+      allow get: if isShopStaff() && isValidId(productId);
+      allow list: if isShopStaff() && resource.data.shopId == 'temkiw-academy';
+      allow create: if isOwner() && isValidId(productId) && isValidProduct(incoming(), productId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidId(productId) && isValidProduct(incoming(), productId) &&
+        incoming().id == existing().id &&
+        incoming().shopId == existing().shopId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sku', 'name', 'category', 'price', 'cost', 'stock', 'minStock',
+          'trackStock', 'isActive', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow delete: if isOwner() && isValidId(productId);
+    }
+
+    // Receipts History (Append-Only + Owner Void Terminal Lock)
+    match /receipts/{receiptId} {
+      allow get: if isShopStaff() && isValidId(receiptId);
+      allow list: if isShopStaff() && resource.data.shopId == 'temkiw-academy';
+      allow create: if isShopStaff() && isValidId(receiptId) && isValidReceipt(incoming(), receiptId) &&
+        incoming().status == 'paid' &&
+        !('voidReason' in incoming()) &&
+        !('voidedBy' in incoming()) &&
+        !('voidedAtMs' in incoming()) &&
+        incoming().cashierUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner() && isValidId(receiptId) && isValidReceipt(incoming(), receiptId) &&
+        existing().status == 'paid' &&
+        incoming().status == 'voided' &&
+        incoming().id == existing().id &&
+        incoming().shopId == existing().shopId &&
+        incoming().receiptNo == existing().receiptNo &&
+        incoming().cashierUid == existing().cashierUid &&
+        incoming().grandTotal == existing().grandTotal &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'voidReason', 'voidedBy', 'voidedAtMs', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
