@@ -65,6 +65,7 @@ export default function App() {
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [staff, setStaff] = useState<StaffAccountPublic[]>([]);
   const [accessList, setAccessList] = useState<ShopAccessEntry[]>([]);
+  const [tablesLoaded, setTablesLoaded] = useState(false);
   const [dataSynced, setDataSynced] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('pos');
@@ -123,6 +124,7 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !firebaseUser || !authorized || !shopInitialized || !cloudRole) {
       setDataSynced(false);
+      setTablesLoaded(false);
       setSettings(null);
       setTables([]);
       setProducts([]);
@@ -138,7 +140,10 @@ export default function App() {
         setOwnerDisplayName(ownerName);
         setDataSynced(true);
       },
-      onTables: (nextTables) => setTables(nextTables),
+      onTables: (nextTables) => {
+        setTables(nextTables);
+        setTablesLoaded(true);
+      },
       onProducts: (nextProducts) => setProducts(nextProducts),
       onReceipts: (nextReceipts) => setReceipts(nextReceipts),
       onStaff: (nextStaff) => setStaff(nextStaff),
@@ -445,7 +450,7 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6">
-        {!settings ? (
+        {!settings || !tablesLoaded ? (
           <div className="py-16 text-center text-sm text-slate-500">
             กำลังซิงก์ข้อมูลโต๊ะและใบเสร็จจาก Firebase Firestore...
           </div>

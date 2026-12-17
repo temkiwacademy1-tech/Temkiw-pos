@@ -685,7 +685,7 @@ export function subscribePosData(
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'shopAccess'), limit(50)),
+        query(collection(db, 'shopAccess'), where('role', 'in', ['staff', 'owner']), limit(50)),
         (snap) => {
           const list: ShopAccessEntry[] = snap.docs.map((docSnap) => {
             const d = docSnap.data();
@@ -1632,7 +1632,7 @@ export const firestorePosApi = {
   async addGoogleAccess(email: string, displayName: string): Promise<void> {
     const uid = getUidOrThrow();
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 160) {
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 160 || !/^[a-zA-Z0-9_.+\-@]+$/.test(cleanEmail)) {
       throw new Error('รูปแบบอีเมล Google ไม่ถูกต้อง');
     }
     if (cleanEmail === PRIMARY_OWNER_EMAIL) {

@@ -248,6 +248,11 @@ export function TablesWorkspace({
 
         {/* Tables Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {filteredTables.length === 0 && (
+            <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-white py-10 px-4 text-center text-xs text-slate-500">
+              ยังไม่มีโต๊ะในหมวดหมู่ที่เลือก
+            </div>
+          )}
           {filteredTables.map((table) => {
             const stats = getTableStats(table);
             const isSelected = selectedTarget === table.id;
@@ -418,7 +423,7 @@ export function TablesWorkspace({
         ref={panelRef}
         className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-5 xl:sticky xl:top-20 scroll-mt-14"
       >
-        {selectedTable && selectedStats && (
+        {selectedTable && selectedStats ? (
           <div className="space-y-4">
             {/* Header & Customer Note */}
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
@@ -714,6 +719,10 @@ export function TablesWorkspace({
               </button>
             </div>
           </div>
+        ) : (
+          <p className="text-xs text-slate-500 text-center py-6">
+            เลือกโต๊ะด้านบนเพื่อดูรายละเอียดและสั่งสินค้า
+          </p>
         )}
       </div>
     </div>

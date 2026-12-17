@@ -256,7 +256,7 @@ service cloud.firestore {
     match /shopAccess/{email} {
       allow get: if isVerifiedUser() && isValidEmailKey(email) &&
         (isOwner() || (request.auth.token.email is string && request.auth.token.email.lower() == email));
-      allow list: if isOwner() && resource.data.email is string;
+      allow list: if isOwner() && resource.data.role in ['staff', 'owner'];
       allow create: if isOwner() && isValidEmailKey(email) && isValidShopAccess(incoming(), email) &&
         incoming().addedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
