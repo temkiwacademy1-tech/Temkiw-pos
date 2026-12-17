@@ -8,7 +8,9 @@ import {
 } from '../lib/billing.ts';
 import type { Receipt, ShopSettings } from '../types.ts';
 
-export type PrintFormat = '80mm' | 'a4';
+export type PrintFormat = '58mm' | '80mm' | 'a4';
+
+const PRINT_FORMAT_STORAGE_KEY = 'temkiw_print_format';
 
 interface ReceiptPrintModalProps {
   receipt: Receipt;
@@ -22,13 +24,20 @@ const PAYMENT_LABEL: Record<Receipt['paymentMethod'], string> = {
   card: 'บัตรเครดิต / เดบิต',
 };
 
-function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise<Blob> {
+function renderReceiptPngBlob(
+  receipt: Receipt,
+  settings: ShopSettings,
+  is58mm: boolean
+): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    const width = 580;
-    const padX = 28;
-    const lineH = 28;
+    // 384px = 48mm printable width @ 203 DPI (Gprinter AY-AN581 58mm)
+    // 576px = 72mm printable width @ 203 DPI (80mm thermal)
+    const width = is58mm ? 384 : 576;
+    const padX = is58mm ? 16 : 28;
+    const lineH = is58mm ? 24 : 28;
+    const rightColReserve = is58mm ? 105 : 140;
+    const scale = is58mm ? 0.78 : 1;
 
-    // Estimate height dynamically
     const rows: Array<() => void> = [];
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -37,7 +46,7 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
       return;
     }
 
-    let y = 38;
+    let y = is58mm ? 28 : 38;
     const addCenterText = (text: string, font: string, gap = lineH, color = '#0f172a') => {
       const yy = y;
       rows.push(() => {
@@ -52,17 +61,18 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
     const addPair = (left: string, right: string, bold = false, gap = lineH) => {
       const yy = y;
       rows.push(() => {
-        ctx.font = bold ? '700 20px sans-serif' : '400 18px sans-serif';
+        const size = Math.round((bold ? 20 : 18) * scale);
+        ctx.font = `${bold ? '700' : '400'} ${size}px sans-serif`;
         ctx.fillStyle = '#0f172a';
         ctx.textAlign = 'left';
-        ctx.fillText(left, padX, yy, width - padX * 2 - 140);
+        ctx.fillText(left, padX, yy, width - padX * 2 - rightColReserve);
         ctx.textAlign = 'right';
         ctx.fillText(right, width - padX, yy);
       });
       y += gap;
     };
 
-    const addDashedLine = (gap = 20) => {
+    const addDashedLine = (gap = is58mm ? 16 : 20) => {
       const yy = y - 8;
       rows.push(() => {
         ctx.save();
@@ -77,15 +87,20 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
       y += gap;
     };
 
-    addCenterText(settings.shopName.toUpperCase(), '700 26px sans-serif', 32);
-    if (settings.subtitle) addCenterText(settings.subtitle, '400 17px sans-serif', 24, '#334155');
-    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, '400 17px sans-serif', 24, '#334155');
-    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, '400 16px sans-serif', 24, '#334155');
-    y += 8;
+    const fTitle = Math.round(26 * scale);
+    const fSub = Math.round(17 * scale);
+    const fSmall = Math.round(16 * scale);
+    const fDetail = Math.round(15 * scale);
+
+    addCenterText((settings.shopName || 'TEMKIW ACADEMY').toUpperCase(), `700 ${fTitle}px sans-serif`, is58mm ? 26 : 32);
+    if (settings.subtitle) addCenterText(settings.subtitle, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24, '#334155');
+    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24, '#334155');
+    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, `400 ${fSmall}px sans-serif`, is58mm ? 20 : 24, '#334155');
+    y += 6;
     addDashedLine();
 
     if (receipt.status === 'voided') {
-      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', '700 20px sans-serif', 30, '#b91c1c');
+      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', `700 ${Math.round(20 * scale)}px sans-serif`, is58mm ? 24 : 30, '#b91c1c');
     }
 
     addPair('เลขที่บิล:', receipt.receiptNo);
@@ -97,17 +112,17 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
 
     for (const line of receipt.lines) {
       const qtySuffix = line.kind === 'product' ? ` x${line.quantity}` : '';
-      addPair(`${line.label}${qtySuffix}`, formatCurrency(line.total), true, 26);
+      addPair(`${line.label}${qtySuffix}`, formatCurrency(line.total), true, is58mm ? 22 : 26);
       if (line.detail) {
         const yy = y - 2;
         const detail = line.detail;
         rows.push(() => {
-          ctx.font = '400 15px sans-serif';
+          ctx.font = `400 ${fDetail}px sans-serif`;
           ctx.fillStyle = '#475569';
           ctx.textAlign = 'left';
-          ctx.fillText(detail, padX + 8, yy, width - padX * 2 - 16);
+          ctx.fillText(detail, padX + 6, yy, width - padX * 2 - 12);
         });
-        y += 22;
+        y += is58mm ? 18 : 22;
       }
     }
     addDashedLine();
@@ -120,7 +135,7 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
         `-${formatCurrency(receipt.discountAmount)}`
       );
     }
-    addPair('ยอดสุทธิ', `฿${formatCurrency(receipt.grandTotal)}`, true, 34);
+    addPair('ยอดสุทธิ', `฿${formatCurrency(receipt.grandTotal)}`, true, is58mm ? 28 : 34);
     addDashedLine();
 
     addPair('ชำระโดย:', PAYMENT_LABEL[receipt.paymentMethod]);
@@ -130,12 +145,12 @@ function renderReceiptPngBlob(receipt: Receipt, settings: ShopSettings): Promise
     }
 
     if (settings.receiptFooter) {
-      y += 10;
-      addCenterText(settings.receiptFooter, '400 16px sans-serif', 28, '#334155');
+      y += 8;
+      addCenterText(settings.receiptFooter, `400 ${fSmall}px sans-serif`, is58mm ? 22 : 28, '#334155');
     }
 
     canvas.width = width;
-    canvas.height = Math.max(360, y + 24);
+    canvas.height = Math.max(is58mm ? 280 : 360, y + 20);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -158,10 +173,27 @@ export function ReceiptPrintModal({
   settings,
   onClose,
 }: ReceiptPrintModalProps) {
-  const [format, setFormat] = useState<PrintFormat>('80mm');
+  const [format, setFormat] = useState<PrintFormat>(() => {
+    try {
+      const saved = localStorage.getItem(PRINT_FORMAT_STORAGE_KEY);
+      if (saved === '58mm' || saved === '80mm' || saved === 'a4') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return '58mm';
+  });
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
   const [savingImage, setSavingImage] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
+
+  function selectFormat(next: PrintFormat) {
+    setFormat(next);
+    try {
+      localStorage.setItem(PRINT_FORMAT_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 
   useEffect(() => {
     let el = document.getElementById('print-receipt-root');
@@ -182,9 +214,11 @@ export function ReceiptPrintModal({
       document.head.appendChild(styleEl);
     }
     styleEl.textContent =
-      format === '80mm'
-        ? '@page { size: 80mm auto; margin: 2mm; }'
-        : '@page { size: A4 portrait; margin: 12mm; }';
+      format === '58mm'
+        ? '@page { size: 58mm auto; margin: 1.5mm; }'
+        : format === '80mm'
+          ? '@page { size: 80mm auto; margin: 2mm; }'
+          : '@page { size: A4 portrait; margin: 12mm; }';
   }, [format]);
 
   function handlePrint() {
@@ -208,8 +242,9 @@ export function ReceiptPrintModal({
     setSavingImage(true);
     setExportMessage('');
     try {
-      const blob = await renderReceiptPngBlob(receipt, settings);
-      const fileName = `${receipt.receiptNo || 'receipt'}.png`;
+      const is58mm = format === '58mm';
+      const blob = await renderReceiptPngBlob(receipt, settings, is58mm);
+      const fileName = `${receipt.receiptNo || 'receipt'}-${is58mm ? '58mm' : '80mm'}.png`;
       const file = new File([blob], fileName, { type: 'image/png' });
 
       if (
@@ -253,7 +288,7 @@ export function ReceiptPrintModal({
                 ใบเสร็จรับเงิน · {receipt.receiptNo}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                สั่งพิมพ์ 80 มม. / A4 หรือบันทึกรูปสลิปส่งต่อเข้าเครื่องพิมพ์บลูทูธ / LINE
+                รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และบันทึกรูปส่งต่อเข้าแอปพิมพ์บลูทูธ
               </p>
               {exportMessage && (
                 <p className="text-xs font-medium text-blue-700 mt-1">{exportMessage}</p>
@@ -264,8 +299,20 @@ export function ReceiptPrintModal({
               <div className="inline-flex p-1 bg-slate-100 rounded-lg border border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setFormat('80mm')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  onClick={() => selectFormat('58mm')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                    format === '58mm'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ReceiptIcon className="w-3.5 h-3.5" />
+                  สลิป 58 มม.
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectFormat('80mm')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                     format === '80mm'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -276,8 +323,8 @@ export function ReceiptPrintModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFormat('a4')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  onClick={() => selectFormat('a4')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                     format === 'a4'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -299,7 +346,7 @@ export function ReceiptPrintModal({
                 ) : (
                   <Download className="w-4 h-4" />
                 )}
-                {savingImage ? 'กำลังสร้างรูป...' : 'บันทึก / แชร์สลิป'}
+                {savingImage ? 'กำลังสร้างรูป...' : `บันทึก / แชร์สลิป (${format === '58mm' ? '58 มม.' : '80 มม.'})`}
               </button>
 
               <button
@@ -308,7 +355,7 @@ export function ReceiptPrintModal({
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
               >
                 <Printer className="w-4 h-4" />
-                สั่งพิมพ์ ({format === '80mm' ? '80 มม.' : 'A4'})
+                สั่งพิมพ์ ({format === '58mm' ? '58 มม.' : format === '80mm' ? '80 มม.' : 'A4'})
               </button>
 
               <button
@@ -323,7 +370,11 @@ export function ReceiptPrintModal({
 
           {/* Preview Canvas */}
           <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-6 flex justify-center">
-            {format === '80mm' ? (
+            {format === '58mm' ? (
+              <div className="bg-white border border-slate-300 shadow-xs w-[240px] p-3 text-slate-950 h-fit">
+                <Thermal80mmDocument receipt={receipt} settings={settings} compact />
+              </div>
+            ) : format === '80mm' ? (
               <div className="bg-white border border-slate-300 shadow-xs w-[320px] p-4 text-slate-950 h-fit">
                 <Thermal80mmDocument receipt={receipt} settings={settings} />
               </div>
@@ -339,7 +390,11 @@ export function ReceiptPrintModal({
       {/* Dedicated Print Portal */}
       {portalNode &&
         createPortal(
-          format === '80mm' ? (
+          format === '58mm' ? (
+            <div className="print-58mm">
+              <Thermal80mmDocument receipt={receipt} settings={settings} compact />
+            </div>
+          ) : format === '80mm' ? (
             <div className="print-80mm">
               <Thermal80mmDocument receipt={receipt} settings={settings} />
             </div>
@@ -357,14 +412,16 @@ export function ReceiptPrintModal({
 function Thermal80mmDocument({
   receipt,
   settings,
+  compact = false,
 }: {
   receipt: Receipt;
   settings: ShopSettings;
+  compact?: boolean;
 }) {
   return (
-    <div className="font-sans text-[11px] leading-snug text-black">
+    <div className={`font-sans leading-snug text-black ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
       <div className="text-center border-b border-dashed border-black pb-2.5">
-        <p className="font-display text-base font-bold tracking-tight uppercase">
+        <p className={`font-display font-bold tracking-tight uppercase ${compact ? 'text-sm' : 'text-base'}`}>
           {settings.shopName}
         </p>
         {settings.subtitle && <p className="text-[10px]">{settings.subtitle}</p>}

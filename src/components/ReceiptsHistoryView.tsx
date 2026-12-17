@@ -202,7 +202,7 @@ export function ReceiptsHistoryView({
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold whitespace-nowrap"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          พิมพ์ 80mm / A4
+                          พิมพ์ 58 / 80mm / A4
                         </button>
                         {userRole === 'owner' && r.status === 'paid' && (
                           <button
