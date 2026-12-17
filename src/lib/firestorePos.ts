@@ -1321,10 +1321,10 @@ export const firestorePosApi = {
 
     let lastError: unknown = null;
 
-    // Primary path: atomic transaction with up to 3 automatic retries for contention/mobile blips
+    // Primary path: atomic transaction on table + receipt (shopSettings is read-only here so it never blocks checkout)
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const createdReceipt = await runTransaction(db, async (tx) => {
+        const result = await runTransaction(db, async (tx) => {
           const tableSnap = await tx.get(tableRef);
           const settingsSnap = await tx.get(settingsRef);
           if (!tableSnap.exists()) throw new Error('ไม่พบโต๊ะที่ระบุ');
@@ -1335,13 +1335,6 @@ export const firestorePosApi = {
             settingsSnap.data() as Parameters<typeof buildReceiptFromSnapshots>[1],
             false
           );
-
-          tx.update(settingsRef, {
-            receiptSequenceDate: built.stamp,
-            receiptSequenceCounter: built.nextCounter,
-            updatedByUid: uid,
-            updatedAt: serverTimestamp(),
-          });
 
           tx.set(receiptRef, built.receiptDoc);
 
@@ -1357,10 +1350,18 @@ export const firestorePosApi = {
             updatedAt: serverTimestamp(),
           });
 
-          return built.receiptObj;
+          return built;
         });
 
-        return createdReceipt;
+        // Best-effort non-blocking sequence bump (never fails receipt creation)
+        void updateDoc(settingsRef, {
+          receiptSequenceDate: result.stamp,
+          receiptSequenceCounter: result.nextCounter,
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+
+        return result.receiptObj;
       } catch (err) {
         lastError = err;
         // Stop immediately on logical validation errors (e.g. empty bill) or permission errors

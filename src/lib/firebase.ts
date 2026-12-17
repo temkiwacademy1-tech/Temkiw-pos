@@ -71,10 +71,18 @@ export function formatFriendlyFirestoreError(
   fallback = 'เกิดข้อผิดพลาดในการบันทึกข้อมูล'
 ): string {
   let raw = fallback;
+  let op = '';
+  let path = '';
   if (err instanceof Error) {
     try {
-      const parsed = JSON.parse(err.message) as { error?: string };
+      const parsed = JSON.parse(err.message) as {
+        error?: string;
+        operationType?: string;
+        path?: string | null;
+      };
       raw = parsed?.error || err.message;
+      op = parsed?.operationType || '';
+      path = parsed?.path || '';
     } catch {
       raw = err.message || fallback;
     }
@@ -82,15 +90,16 @@ export function formatFriendlyFirestoreError(
     raw = err;
   }
 
+  const tag = op || path ? ` (${[op, path].filter(Boolean).join(' · ')})` : '';
   const lower = raw.toLowerCase();
   if (lower.includes('quota exceeded') || lower.includes('resource-exhausted')) {
-    return 'โควตาการใช้งานฐานข้อมูล Firebase ประจำวันเต็มแล้ว (จะรีเซ็ตอัตโนมัติในวันถัดไป)';
+    return `โควตาการใช้งานฐานข้อมูล Firebase ประจำวันเต็มแล้ว (จะรีเซ็ตอัตโนมัติในวันถัดไป)${tag}`;
   }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'สิทธิ์การใช้งานไม่เพียงพอหรือข้อมูลไม่ถูกต้อง กรุณาออกจากระบบแล้วเข้าสู่ระบบด้วย Google ใหม่อีกครั้ง';
+    return `สิทธิ์การใช้งานไม่เพียงพอหรือข้อมูลไม่ถูกต้อง กรุณาออกจากระบบแล้วเข้าสู่ระบบด้วย Google ใหม่อีกครั้ง${tag}`;
   }
   if (lower.includes('unauthenticated')) {
-    return 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบด้วย Google Account ใหม่อีกครั้ง';
+    return `เซสชันหมดอายุ กรุณาเข้าสู่ระบบด้วย Google Account ใหม่อีกครั้ง${tag}`;
   }
   if (
     lower.includes('client is offline') ||
@@ -98,12 +107,12 @@ export function formatFriendlyFirestoreError(
     lower.includes('network') ||
     lower.includes('failed to get document')
   ) {
-    return 'การเชื่อมต่ออินเทอร์เน็ตสะดุดชั่วคราว กรุณาตรวจสอบสัญญาณเน็ตแล้วกดลองใหม่อีกครั้ง';
+    return `การเชื่อมต่ออินเทอร์เน็ตสะดุดชั่วคราว กรุณาตรวจสอบสัญญาณเน็ตแล้วกดลองใหม่อีกครั้ง${tag}`;
   }
   if (lower.includes('aborted') || lower.includes('contention') || lower.includes('failed-precondition')) {
-    return 'มีหลายรายการกำลังอัปเดตพร้อมกัน กรุณากดยืนยันใหม่อีกครั้ง';
+    return `มีหลายรายการกำลังอัปเดตพร้อมกัน กรุณากดยืนยันใหม่อีกครั้ง${tag}`;
   }
-  return raw;
+  return `${raw}${tag}`;
 }
 
 export async function testConnection(): Promise<void> {
