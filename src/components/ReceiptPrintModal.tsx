@@ -24,6 +24,69 @@ const PAYMENT_LABEL: Record<Receipt['paymentMethod'], string> = {
   card: 'บัตรเครดิต / เดบิต',
 };
 
+type SegmenterCtor = new (
+  locale: string,
+  options: { granularity: 'word' | 'grapheme' }
+) => { segment: (input: string) => Iterable<{ segment: string }> };
+
+function segmentText(text: string, granularity: 'word' | 'grapheme'): string[] {
+  const Seg = (Intl as unknown as { Segmenter?: SegmenterCtor }).Segmenter;
+  if (typeof Seg === 'function') {
+    const seg = new Seg('th', { granularity });
+    return Array.from(seg.segment(text), (s) => s.segment);
+  }
+  return granularity === 'word' ? text.split(/(\s+)/) : Array.from(text);
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const tokens = segmentText(raw, 'word');
+  const lines: string[] = [];
+  let current = '';
+
+  const pushSegmentByGrapheme = (segment: string) => {
+    let chunk = '';
+    for (const g of segmentText(segment, 'grapheme')) {
+      const test = chunk + g;
+      if (ctx.measureText(test).width > maxWidth && chunk) {
+        lines.push(chunk);
+        chunk = g;
+      } else {
+        chunk = test;
+      }
+    }
+    if (chunk) current = chunk;
+  };
+
+  for (const token of tokens) {
+    if (!current && /^\s+$/.test(token)) continue;
+    const candidate = current + token;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current.trimEnd()) {
+        lines.push(current.trimEnd());
+        current = '';
+      } else {
+        current = '';
+      }
+      if (/^\s+$/.test(token)) continue;
+      if (ctx.measureText(token).width <= maxWidth) {
+        current = token;
+      } else {
+        pushSegmentByGrapheme(token);
+      }
+    }
+  }
+  if (current.trimEnd()) lines.push(current.trimEnd());
+  return lines;
+}
+
 function renderReceiptPngBlob(
   receipt: Receipt,
   settings: ShopSettings,
@@ -33,9 +96,9 @@ function renderReceiptPngBlob(
     // 384px = 48mm printable width @ 203 DPI (Gprinter AY-AN581 58mm)
     // 576px = 72mm printable width @ 203 DPI (80mm thermal)
     const width = is58mm ? 384 : 576;
-    const padX = is58mm ? 16 : 28;
-    const lineH = is58mm ? 24 : 28;
-    const rightColReserve = is58mm ? 105 : 140;
+    const padX = is58mm ? 10 : 20;
+    const lineH = is58mm ? 23 : 28;
+    const rightColReserve = is58mm ? 96 : 136;
     const scale = is58mm ? 0.78 : 1;
 
     const rows: Array<() => void> = [];
@@ -46,37 +109,57 @@ function renderReceiptPngBlob(
       return;
     }
 
-    let y = is58mm ? 28 : 38;
-    const addCenterText = (text: string, font: string, gap = lineH, color = '#0f172a') => {
-      const yy = y;
-      rows.push(() => {
-        ctx.font = font;
-        ctx.fillStyle = color;
-        ctx.textAlign = 'center';
-        ctx.fillText(text, width / 2, yy);
-      });
-      y += gap;
+    let y = is58mm ? 26 : 36;
+    const usableWidth = width - padX * 2;
+
+    const addCenterText = (text: string, font: string, gap = lineH, color = '#000000') => {
+      ctx.font = font;
+      const wrapped = wrapCanvasText(ctx, text, usableWidth);
+      for (const lineText of wrapped) {
+        const yy = y;
+        rows.push(() => {
+          ctx.font = font;
+          ctx.fillStyle = color;
+          ctx.textAlign = 'center';
+          ctx.fillText(lineText, width / 2, yy);
+        });
+        y += gap;
+      }
     };
 
     const addPair = (left: string, right: string, bold = false, gap = lineH) => {
-      const yy = y;
-      rows.push(() => {
-        const size = Math.round((bold ? 20 : 18) * scale);
-        ctx.font = `${bold ? '700' : '400'} ${size}px sans-serif`;
-        ctx.fillStyle = '#0f172a';
-        ctx.textAlign = 'left';
-        ctx.fillText(left, padX, yy, width - padX * 2 - rightColReserve);
-        ctx.textAlign = 'right';
-        ctx.fillText(right, width - padX, yy);
+      const size = Math.round((bold ? 20 : 18) * scale);
+      const font = `${bold ? '700' : '400'} ${size}px sans-serif`;
+      const rightFont = `${bold ? '700' : '600'} ${size}px sans-serif`;
+      ctx.font = font;
+      const leftMaxW = Math.max(100, usableWidth - rightColReserve);
+      const wrappedLeft = wrapCanvasText(ctx, left, leftMaxW);
+      const lines = wrappedLeft.length > 0 ? wrappedLeft : [''];
+
+      lines.forEach((lineText, idx) => {
+        const yy = y;
+        const showRight = idx === 0;
+        rows.push(() => {
+          ctx.fillStyle = '#000000';
+          ctx.font = font;
+          ctx.textAlign = 'left';
+          ctx.fillText(lineText, padX, yy);
+          if (showRight) {
+            ctx.font = rightFont;
+            ctx.textAlign = 'right';
+            ctx.fillText(right, width - padX, yy);
+          }
+        });
+        y += gap;
       });
-      y += gap;
     };
 
     const addDashedLine = (gap = is58mm ? 16 : 20) => {
       const yy = y - 8;
       rows.push(() => {
         ctx.save();
-        ctx.strokeStyle = '#64748b';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.2;
         ctx.setLineDash([6, 5]);
         ctx.beginPath();
         ctx.moveTo(padX, yy);
@@ -87,20 +170,20 @@ function renderReceiptPngBlob(
       y += gap;
     };
 
-    const fTitle = Math.round(26 * scale);
+    const fTitle = Math.round(25 * scale);
     const fSub = Math.round(17 * scale);
     const fSmall = Math.round(16 * scale);
     const fDetail = Math.round(15 * scale);
 
     addCenterText((settings.shopName || 'TEMKIW ACADEMY').toUpperCase(), `700 ${fTitle}px sans-serif`, is58mm ? 26 : 32);
-    if (settings.subtitle) addCenterText(settings.subtitle, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24, '#334155');
-    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24, '#334155');
-    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, `400 ${fSmall}px sans-serif`, is58mm ? 20 : 24, '#334155');
-    y += 6;
+    if (settings.subtitle) addCenterText(settings.subtitle, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24);
+    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24);
+    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, `400 ${fSmall}px sans-serif`, is58mm ? 20 : 24);
+    y += 4;
     addDashedLine();
 
     if (receipt.status === 'voided') {
-      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', `700 ${Math.round(20 * scale)}px sans-serif`, is58mm ? 24 : 30, '#b91c1c');
+      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', `700 ${Math.round(20 * scale)}px sans-serif`, is58mm ? 24 : 30);
     }
 
     addPair('เลขที่บิล:', receipt.receiptNo);
@@ -114,15 +197,19 @@ function renderReceiptPngBlob(
       const qtySuffix = line.kind === 'product' ? ` x${line.quantity}` : '';
       addPair(`${line.label}${qtySuffix}`, formatCurrency(line.total), true, is58mm ? 22 : 26);
       if (line.detail) {
-        const yy = y - 2;
-        const detail = line.detail;
-        rows.push(() => {
-          ctx.font = `400 ${fDetail}px sans-serif`;
-          ctx.fillStyle = '#475569';
-          ctx.textAlign = 'left';
-          ctx.fillText(detail, padX + 6, yy, width - padX * 2 - 12);
-        });
-        y += is58mm ? 18 : 22;
+        const detailFont = `400 ${fDetail}px sans-serif`;
+        ctx.font = detailFont;
+        const wrappedDetail = wrapCanvasText(ctx, line.detail, usableWidth - 10);
+        for (const dLine of wrappedDetail) {
+          const yy = y - 2;
+          rows.push(() => {
+            ctx.font = detailFont;
+            ctx.fillStyle = '#000000';
+            ctx.textAlign = 'left';
+            ctx.fillText(dLine, padX + 4, yy);
+          });
+          y += is58mm ? 18 : 22;
+        }
       }
     }
     addDashedLine();
@@ -146,11 +233,13 @@ function renderReceiptPngBlob(
 
     if (settings.receiptFooter) {
       y += 8;
-      addCenterText(settings.receiptFooter, `400 ${fSmall}px sans-serif`, is58mm ? 22 : 28, '#334155');
+      addCenterText(settings.receiptFooter, `400 ${fSmall}px sans-serif`, is58mm ? 21 : 26);
     }
 
+    // Extra bottom padding so thermal paper clears the tear bar without cutting off the footer
+    const bottomFeed = is58mm ? 56 : 64;
     canvas.width = width;
-    canvas.height = Math.max(is58mm ? 280 : 360, y + 20);
+    canvas.height = Math.max(is58mm ? 300 : 380, y + bottomFeed);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -215,9 +304,9 @@ export function ReceiptPrintModal({
     }
     styleEl.textContent =
       format === '58mm'
-        ? '@page { size: 58mm auto; margin: 1.5mm; }'
+        ? '@page { size: 58mm auto; margin: 0mm; }'
         : format === '80mm'
-          ? '@page { size: 80mm auto; margin: 2mm; }'
+          ? '@page { size: 80mm auto; margin: 0mm; }'
           : '@page { size: A4 portrait; margin: 12mm; }';
   }, [format]);
 
@@ -288,7 +377,9 @@ export function ReceiptPrintModal({
                 ใบเสร็จรับเงิน · {receipt.receiptNo}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และบันทึกรูปส่งต่อเข้าแอปพิมพ์บลูทูธ
+                {format === '58mm'
+                  ? 'สำหรับ Gprinter AY-AN581 (58 มม.): บน iPhone แนะนำกด "บันทึก / แชร์สลิป (58 มม.)" ส่งเข้าแอปเครื่องพิมพ์บลูทูธ'
+                  : 'รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และบันทึกรูปส่งต่อเข้าแอปพิมพ์บลูทูธ'}
               </p>
               {exportMessage && (
                 <p className="text-xs font-medium text-blue-700 mt-1">{exportMessage}</p>
@@ -436,25 +527,25 @@ function Thermal80mmDocument({
       )}
 
       <div className="py-2 border-b border-dashed border-black space-y-0.5 text-[10px] tabular-nums">
-        <div className="flex justify-between">
-          <span>เลขที่บิล:</span>
-          <span className="font-mono font-semibold">{receipt.receiptNo}</span>
+        <div className="flex justify-between gap-2">
+          <span className="shrink-0">เลขที่บิล:</span>
+          <span className="font-mono font-semibold text-right break-all min-w-0">{receipt.receiptNo}</span>
         </div>
-        <div className="flex justify-between">
-          <span>วันที่:</span>
-          <span>{formatDateTimeThai(receipt.createdAt)}</span>
+        <div className="flex justify-between gap-2">
+          <span className="shrink-0">วันที่:</span>
+          <span className="text-right min-w-0">{formatDateTimeThai(receipt.createdAt)}</span>
         </div>
-        <div className="flex justify-between">
-          <span>โต๊ะ / ประเภท:</span>
-          <span className="font-semibold">{receipt.tableName}</span>
+        <div className="flex justify-between gap-2">
+          <span className="shrink-0">โต๊ะ / ประเภท:</span>
+          <span className="font-semibold text-right break-words min-w-0">{receipt.tableName}</span>
         </div>
-        <div className="flex justify-between">
-          <span>ลูกค้า:</span>
-          <span>{receipt.customerName}</span>
+        <div className="flex justify-between gap-2">
+          <span className="shrink-0">ลูกค้า:</span>
+          <span className="text-right break-words min-w-0">{receipt.customerName}</span>
         </div>
-        <div className="flex justify-between">
-          <span>พนักงาน:</span>
-          <span>{receipt.cashierName}</span>
+        <div className="flex justify-between gap-2">
+          <span className="shrink-0">พนักงาน:</span>
+          <span className="text-right break-words min-w-0">{receipt.cashierName}</span>
         </div>
       </div>
 
@@ -462,7 +553,7 @@ function Thermal80mmDocument({
         {receipt.lines.map((line, idx) => (
           <div key={idx} className="space-y-0.5">
             <div className="flex justify-between gap-2">
-              <span className="font-medium">
+              <span className="font-medium break-words min-w-0">
                 {line.label}
                 {line.kind === 'product' ? ` ×${line.quantity}` : ''}
               </span>
@@ -471,7 +562,7 @@ function Thermal80mmDocument({
               </span>
             </div>
             {line.detail && (
-              <p className="text-[10px] text-neutral-700 pl-1">{line.detail}</p>
+              <p className="text-[10px] text-black pl-1 break-words">{line.detail}</p>
             )}
           </div>
         ))}

@@ -50,23 +50,27 @@
   }
 
   .print-58mm {
-    width: 54mm !important;
-    max-width: 54mm !important;
-    margin: 0 auto !important;
-    padding: 1.5mm 1mm !important;
+    width: 46mm !important;
+    max-width: 46mm !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
+    padding: 1mm 1mm 10mm 1mm !important;
     font-size: 10px !important;
     line-height: 1.3 !important;
     color: #000000 !important;
+    overflow-wrap: anywhere !important;
   }
 
   .print-80mm {
-    width: 76mm !important;
-    max-width: 76mm !important;
-    margin: 0 auto !important;
-    padding: 2mm 1mm !important;
+    width: 70mm !important;
+    max-width: 70mm !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
+    padding: 1.5mm 1mm 10mm 1mm !important;
     font-size: 11px !important;
     line-height: 1.35 !important;
     color: #000000 !important;
+    overflow-wrap: anywhere !important;
   }
 
   .print-a4 {
