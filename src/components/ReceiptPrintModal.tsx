@@ -289,7 +289,25 @@ export function ReceiptPrintModal({
                 </button>
               </div>
 
-              {format !== 'a4' && (
+              {format !== 'a4' && capabilities.isIOS && (
+                <button
+                  type="button"
+                  disabled={savingImage}
+                  onClick={handleShareOrDownloadImage}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  {canShareFiles ? (
+                    <Share2 className="w-4 h-4" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  {savingImage
+                    ? 'กำลังสร้างรูป...'
+                    : `แชร์ส่งแอปพิมพ์ (${format === '58mm' ? '58 มม.' : '80 มม.'})`}
+                </button>
+              )}
+
+              {format !== 'a4' && !capabilities.isIOS && (
                 <button
                   type="button"
                   disabled={printingBluetooth}
@@ -317,7 +335,7 @@ export function ReceiptPrintModal({
                 </button>
               )}
 
-              {format !== 'a4' && (
+              {format !== 'a4' && !capabilities.isIOS && (
                 <button
                   type="button"
                   disabled={savingImage}

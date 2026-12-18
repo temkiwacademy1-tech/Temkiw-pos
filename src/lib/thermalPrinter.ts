@@ -9,20 +9,26 @@ const PAYMENT_LABEL: Record<Receipt['paymentMethod'], string> = {
 
 const THERMAL_BLE_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb',
-  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
   '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
   '0000ffe0-0000-1000-8000-00805f9b34fb',
+  '0000fff0-0000-1000-8000-00805f9b34fb',
   '0000ae30-0000-1000-8000-00805f9b34fb',
   '0000ff00-0000-1000-8000-00805f9b34fb',
+  '0000fee7-0000-1000-8000-00805f9b34fb',
 ];
 
 const THERMAL_BLE_WRITE_CHAR_HINTS = [
   '00002af1-0000-1000-8000-00805f9b34fb',
-  'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
   '49535343-8841-43f4-a8d4-ecbe34729bb3',
+  '49535343-6daa-4d02-abf6-19569aca69fe',
+  'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
   '0000ffe1-0000-1000-8000-00805f9b34fb',
+  '0000fff2-0000-1000-8000-00805f9b34fb',
+  '0000fff1-0000-1000-8000-00805f9b34fb',
   '0000ae01-0000-1000-8000-00805f9b34fb',
   '0000ff02-0000-1000-8000-00805f9b34fb',
+  '0000ff01-0000-1000-8000-00805f9b34fb',
 ];
 
 interface BleCharacteristicLike {
@@ -338,8 +344,8 @@ function canvasToEscPosBytes(canvas: HTMLCanvasElement): Uint8Array<ArrayBuffer>
   // ESC @ : Initialize printer
   chunks.push(0x1b, 0x40);
 
-  // Send raster image in 180px-tall bands to prevent 58mm buffer overflow
-  const bandHeight = 180;
+  // Send raster image in 40px-tall bands so 58mm BLE UART FIFO never overflows
+  const bandHeight = 40;
   for (let startY = 0; startY < height; startY += bandHeight) {
     const sliceH = Math.min(bandHeight, height - startY);
     const xL = widthBytes & 0xff;
@@ -371,8 +377,8 @@ function canvasToEscPosBytes(canvas: HTMLCanvasElement): Uint8Array<ArrayBuffer>
     }
   }
 
-  // ESC d 4 : Feed 4 lines past tear bar
-  chunks.push(0x1b, 0x64, 0x04);
+  // Feed paper past tear bar (both LF and ESC d for maximum compatibility)
+  chunks.push(0x0a, 0x0a, 0x0a, 0x1b, 0x64, 0x04);
   return new Uint8Array(chunks);
 }
 
@@ -406,13 +412,13 @@ async function resolveBleWriteCharacteristic(device: BleDeviceLike): Promise<Ble
   const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
   const services = await server.getPrimaryServices();
 
-  const candidates: BleCharacteristicLike[] = [];
+  const candidates: Array<{ serviceUuid: string; char: BleCharacteristicLike }> = [];
   for (const service of services) {
     try {
       const chars = await service.getCharacteristics();
       for (const c of chars) {
         if (c.properties.writeWithoutResponse || c.properties.write) {
-          candidates.push(c);
+          candidates.push({ serviceUuid: service.uuid.toLowerCase(), char: c });
         }
       }
     } catch {
@@ -424,10 +430,15 @@ async function resolveBleWriteCharacteristic(device: BleDeviceLike): Promise<Ble
     throw new Error('ไม่พบช่องรับคำสั่งพิมพ์ในเครื่องพิมพ์บลูทูธนี้');
   }
 
-  const preferred = candidates.find((c) =>
-    THERMAL_BLE_WRITE_CHAR_HINTS.includes(c.uuid.toLowerCase())
+  const byCharHint = candidates.find((item) =>
+    THERMAL_BLE_WRITE_CHAR_HINTS.includes(item.char.uuid.toLowerCase())
   );
-  return preferred || candidates[0];
+  if (byCharHint) return byCharHint.char;
+
+  const byThermalService = candidates.find((item) =>
+    THERMAL_BLE_SERVICES.includes(item.serviceUuid)
+  );
+  return (byThermalService || candidates[0]).char;
 }
 
 export async function printReceiptViaBluetooth(
@@ -469,20 +480,14 @@ export async function printReceiptViaBluetooth(
       }
     };
 
-    let chunkSize = 80;
-    for (let offset = 0; offset < escPosBytes.length; ) {
+    // Strict 20-byte MTU-safe chunks with flow-control pause so 58mm BLE UART buffers never drop bytes
+    const chunkSize = 20;
+    let packetCount = 0;
+    for (let offset = 0; offset < escPosBytes.length; offset += chunkSize) {
       const slice = escPosBytes.slice(offset, offset + chunkSize);
-      try {
-        await writePacket(slice);
-        offset += slice.length;
-        await new Promise((r) => setTimeout(r, 8));
-      } catch (err) {
-        if (chunkSize > 20) {
-          chunkSize = 20;
-        } else {
-          throw err;
-        }
-      }
+      await writePacket(slice);
+      packetCount += 1;
+      await new Promise((r) => setTimeout(r, packetCount % 16 === 0 ? 24 : 8));
     }
 
     return device.name || 'เครื่องพิมพ์บลูทูธ';
