@@ -1,11 +1,27 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, FileText, Printer, Receipt as ReceiptIcon, Share2, X } from 'lucide-react';
+import {
+  Bluetooth,
+  Download,
+  FileText,
+  Printer,
+  Receipt as ReceiptIcon,
+  Share2,
+  Usb,
+  X,
+} from 'lucide-react';
 import {
   formatCurrency,
   formatCurrencyInt,
   formatDateTimeThai,
 } from '../lib/billing.ts';
+import {
+  getConnectedBluetoothPrinterName,
+  getPrinterCapabilities,
+  printReceiptViaBluetooth,
+  printReceiptViaSerial,
+  renderReceiptPngBlob,
+} from '../lib/thermalPrinter.ts';
 import type { Receipt, ShopSettings } from '../types.ts';
 
 export type PrintFormat = '58mm' | '80mm' | 'a4';
@@ -24,239 +40,6 @@ const PAYMENT_LABEL: Record<Receipt['paymentMethod'], string> = {
   card: 'บัตรเครดิต / เดบิต',
 };
 
-type SegmenterCtor = new (
-  locale: string,
-  options: { granularity: 'word' | 'grapheme' }
-) => { segment: (input: string) => Iterable<{ segment: string }> };
-
-function segmentText(text: string, granularity: 'word' | 'grapheme'): string[] {
-  const Seg = (Intl as unknown as { Segmenter?: SegmenterCtor }).Segmenter;
-  if (typeof Seg === 'function') {
-    const seg = new Seg('th', { granularity });
-    return Array.from(seg.segment(text), (s) => s.segment);
-  }
-  return granularity === 'word' ? text.split(/(\s+)/) : Array.from(text);
-}
-
-function wrapCanvasText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
-  const raw = String(text || '').trim();
-  if (!raw) return [];
-  const tokens = segmentText(raw, 'word');
-  const lines: string[] = [];
-  let current = '';
-
-  const pushSegmentByGrapheme = (segment: string) => {
-    let chunk = '';
-    for (const g of segmentText(segment, 'grapheme')) {
-      const test = chunk + g;
-      if (ctx.measureText(test).width > maxWidth && chunk) {
-        lines.push(chunk);
-        chunk = g;
-      } else {
-        chunk = test;
-      }
-    }
-    if (chunk) current = chunk;
-  };
-
-  for (const token of tokens) {
-    if (!current && /^\s+$/.test(token)) continue;
-    const candidate = current + token;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      if (current.trimEnd()) {
-        lines.push(current.trimEnd());
-        current = '';
-      } else {
-        current = '';
-      }
-      if (/^\s+$/.test(token)) continue;
-      if (ctx.measureText(token).width <= maxWidth) {
-        current = token;
-      } else {
-        pushSegmentByGrapheme(token);
-      }
-    }
-  }
-  if (current.trimEnd()) lines.push(current.trimEnd());
-  return lines;
-}
-
-function renderReceiptPngBlob(
-  receipt: Receipt,
-  settings: ShopSettings,
-  is58mm: boolean
-): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    // 384px = 48mm printable width @ 203 DPI (Gprinter AY-AN581 58mm)
-    // 576px = 72mm printable width @ 203 DPI (80mm thermal)
-    const width = is58mm ? 384 : 576;
-    const padX = is58mm ? 10 : 20;
-    const lineH = is58mm ? 23 : 28;
-    const rightColReserve = is58mm ? 96 : 136;
-    const scale = is58mm ? 0.78 : 1;
-
-    const rows: Array<() => void> = [];
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      reject(new Error('เบราว์เซอร์ไม่รองรับการสร้างรูปใบเสร็จ'));
-      return;
-    }
-
-    let y = is58mm ? 26 : 36;
-    const usableWidth = width - padX * 2;
-
-    const addCenterText = (text: string, font: string, gap = lineH, color = '#000000') => {
-      ctx.font = font;
-      const wrapped = wrapCanvasText(ctx, text, usableWidth);
-      for (const lineText of wrapped) {
-        const yy = y;
-        rows.push(() => {
-          ctx.font = font;
-          ctx.fillStyle = color;
-          ctx.textAlign = 'center';
-          ctx.fillText(lineText, width / 2, yy);
-        });
-        y += gap;
-      }
-    };
-
-    const addPair = (left: string, right: string, bold = false, gap = lineH) => {
-      const size = Math.round((bold ? 20 : 18) * scale);
-      const font = `${bold ? '700' : '400'} ${size}px sans-serif`;
-      const rightFont = `${bold ? '700' : '600'} ${size}px sans-serif`;
-      ctx.font = font;
-      const leftMaxW = Math.max(100, usableWidth - rightColReserve);
-      const wrappedLeft = wrapCanvasText(ctx, left, leftMaxW);
-      const lines = wrappedLeft.length > 0 ? wrappedLeft : [''];
-
-      lines.forEach((lineText, idx) => {
-        const yy = y;
-        const showRight = idx === 0;
-        rows.push(() => {
-          ctx.fillStyle = '#000000';
-          ctx.font = font;
-          ctx.textAlign = 'left';
-          ctx.fillText(lineText, padX, yy);
-          if (showRight) {
-            ctx.font = rightFont;
-            ctx.textAlign = 'right';
-            ctx.fillText(right, width - padX, yy);
-          }
-        });
-        y += gap;
-      });
-    };
-
-    const addDashedLine = (gap = is58mm ? 16 : 20) => {
-      const yy = y - 8;
-      rows.push(() => {
-        ctx.save();
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([6, 5]);
-        ctx.beginPath();
-        ctx.moveTo(padX, yy);
-        ctx.lineTo(width - padX, yy);
-        ctx.stroke();
-        ctx.restore();
-      });
-      y += gap;
-    };
-
-    const fTitle = Math.round(25 * scale);
-    const fSub = Math.round(17 * scale);
-    const fSmall = Math.round(16 * scale);
-    const fDetail = Math.round(15 * scale);
-
-    addCenterText((settings.shopName || 'TEMKIW ACADEMY').toUpperCase(), `700 ${fTitle}px sans-serif`, is58mm ? 26 : 32);
-    if (settings.subtitle) addCenterText(settings.subtitle, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24);
-    if (settings.phone) addCenterText(`โทร. ${settings.phone}`, `400 ${fSub}px sans-serif`, is58mm ? 20 : 24);
-    if (settings.taxId) addCenterText(`เลขผู้เสียภาษี: ${settings.taxId}`, `400 ${fSmall}px sans-serif`, is58mm ? 20 : 24);
-    y += 4;
-    addDashedLine();
-
-    if (receipt.status === 'voided') {
-      addCenterText('*** ยกเลิกใบเสร็จ (VOIDED) ***', `700 ${Math.round(20 * scale)}px sans-serif`, is58mm ? 24 : 30);
-    }
-
-    addPair('เลขที่บิล:', receipt.receiptNo);
-    addPair('วันที่:', formatDateTimeThai(receipt.createdAt));
-    addPair('โต๊ะ:', receipt.tableName);
-    addPair('ลูกค้า:', receipt.customerName);
-    addPair('พนักงาน:', receipt.cashierName);
-    addDashedLine();
-
-    for (const line of receipt.lines) {
-      const qtySuffix = line.kind === 'product' ? ` x${line.quantity}` : '';
-      addPair(`${line.label}${qtySuffix}`, formatCurrency(line.total), true, is58mm ? 22 : 26);
-      if (line.detail) {
-        const detailFont = `400 ${fDetail}px sans-serif`;
-        ctx.font = detailFont;
-        const wrappedDetail = wrapCanvasText(ctx, line.detail, usableWidth - 10);
-        for (const dLine of wrappedDetail) {
-          const yy = y - 2;
-          rows.push(() => {
-            ctx.font = detailFont;
-            ctx.fillStyle = '#000000';
-            ctx.textAlign = 'left';
-            ctx.fillText(dLine, padX + 4, yy);
-          });
-          y += is58mm ? 18 : 22;
-        }
-      }
-    }
-    addDashedLine();
-
-    if (receipt.tableSubtotal > 0) addPair('รวมค่าโต๊ะ', formatCurrency(receipt.tableSubtotal));
-    if (receipt.itemsSubtotal > 0) addPair('รวมค่าสินค้า', formatCurrency(receipt.itemsSubtotal));
-    if (receipt.discountAmount > 0) {
-      addPair(
-        `ส่วนลด${receipt.discountNote ? ` (${receipt.discountNote})` : ''}`,
-        `-${formatCurrency(receipt.discountAmount)}`
-      );
-    }
-    addPair('ยอดสุทธิ', `฿${formatCurrency(receipt.grandTotal)}`, true, is58mm ? 28 : 34);
-    addDashedLine();
-
-    addPair('ชำระโดย:', PAYMENT_LABEL[receipt.paymentMethod]);
-    if (receipt.paymentMethod === 'cash') {
-      addPair('รับเงินมา:', `฿${formatCurrency(receipt.cashReceived)}`);
-      addPair('เงินทอน:', `฿${formatCurrency(receipt.changeAmount)}`);
-    }
-
-    if (settings.receiptFooter) {
-      y += 8;
-      addCenterText(settings.receiptFooter, `400 ${fSmall}px sans-serif`, is58mm ? 21 : 26);
-    }
-
-    // Extra bottom padding so thermal paper clears the tear bar without cutting off the footer
-    const bottomFeed = is58mm ? 56 : 64;
-    canvas.width = width;
-    canvas.height = Math.max(is58mm ? 300 : 380, y + bottomFeed);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    for (const draw of rows) {
-      draw();
-    }
-
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error('ไม่สามารถสร้างรูปใบเสร็จได้'));
-        return;
-      }
-      resolve(blob);
-    }, 'image/png');
-  });
-}
-
 export function ReceiptPrintModal({
   receipt,
   settings,
@@ -273,7 +56,14 @@ export function ReceiptPrintModal({
   });
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
   const [savingImage, setSavingImage] = useState(false);
+  const [printingBluetooth, setPrintingBluetooth] = useState(false);
+  const [printingSerial, setPrintingSerial] = useState(false);
+  const [connectedPrinter, setConnectedPrinter] = useState<string | null>(() =>
+    getConnectedBluetoothPrinterName()
+  );
   const [exportMessage, setExportMessage] = useState('');
+  const [exportIsWarning, setExportIsWarning] = useState(false);
+  const capabilities = getPrinterCapabilities();
 
   function selectFormat(next: PrintFormat) {
     setFormat(next);
@@ -312,8 +102,61 @@ export function ReceiptPrintModal({
 
   function handlePrint() {
     setExportMessage('');
+    setExportIsWarning(false);
     // Call synchronously inside user click so iOS Safari preserves gesture permission
     window.print();
+  }
+
+  async function handleDirectBluetoothPrint() {
+    if (!capabilities.hasBluetooth) {
+      setExportIsWarning(true);
+      setExportMessage(
+        capabilities.isIOS
+          ? 'Safari บน iPhone บล็อกการเชื่อมบลูทูธตรงจากเว็บ: หากต้องการพิมพ์ตรงเข้าเครื่องบลูทูธในเว็บนี้ ให้เปิดเว็บด้วยแอป "Bluefy" บน iPhone หรือใช้ Chrome บน Android / คอมพิวเตอร์ (หรือกด "แชร์สลิป" เพื่อส่งเข้าแอปเครื่องพิมพ์โดยไม่ต้องบันทึกรูปลงอัลบั้ม)'
+          : 'เบราว์เซอร์นี้ไม่รองรับ Web Bluetooth กรุณาใช้ Chrome หรือ Edge เพื่อพิมพ์บลูทูธตรงจากเว็บ'
+      );
+      return;
+    }
+
+    setPrintingBluetooth(true);
+    setExportMessage('');
+    setExportIsWarning(false);
+    try {
+      const is58mm = format !== '80mm';
+      const name = await printReceiptViaBluetooth(receipt, settings, is58mm);
+      setConnectedPrinter(name);
+      setExportMessage(`ส่งพิมพ์เข้า ${name} เรียบร้อยแล้ว`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('user cancelled') || msg.toLowerCase().includes('cancelled')) {
+        return;
+      }
+      setConnectedPrinter(getConnectedBluetoothPrinterName());
+      setExportIsWarning(true);
+      setExportMessage(
+        `ไม่สามารถพิมพ์ผ่านบลูทูธได้ (${msg}) · ตรวจสอบว่าเปิดเครื่อง Gprinter และอยู่ใกล้ตัวเครื่อง หรือใช้ปุ่มแชร์สลิปแทน`
+      );
+    } finally {
+      setPrintingBluetooth(false);
+    }
+  }
+
+  async function handleDirectSerialPrint() {
+    setPrintingSerial(true);
+    setExportMessage('');
+    setExportIsWarning(false);
+    try {
+      const is58mm = format !== '80mm';
+      await printReceiptViaSerial(receipt, settings, is58mm);
+      setExportMessage('ส่งคำสั่งพิมพ์ผ่านพอร์ต USB / COM เรียบร้อยแล้ว');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('no port selected')) return;
+      setExportIsWarning(true);
+      setExportMessage(`ไม่สามารถพิมพ์ผ่านพอร์ตได้: ${msg}`);
+    } finally {
+      setPrintingSerial(false);
+    }
   }
 
   function triggerBlobDownload(blob: Blob, fileName: string) {
@@ -330,6 +173,7 @@ export function ReceiptPrintModal({
   async function handleShareOrDownloadImage() {
     setSavingImage(true);
     setExportMessage('');
+    setExportIsWarning(false);
     try {
       const is58mm = format === '58mm';
       const blob = await renderReceiptPngBlob(receipt, settings, is58mm);
@@ -357,6 +201,7 @@ export function ReceiptPrintModal({
       setExportMessage('ดาวน์โหลดรูปสลิปใบเสร็จแล้ว');
     } catch (err) {
       console.error('Export receipt image failed:', err);
+      setExportIsWarning(true);
       setExportMessage('ไม่สามารถสร้างรูปสลิปได้ กรุณาลองกดสั่งพิมพ์แทน');
     } finally {
       setSavingImage(false);
@@ -371,22 +216,40 @@ export function ReceiptPrintModal({
       <div className="fixed inset-0 z-50 bg-slate-950/65 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
         <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full overflow-hidden my-4 flex flex-col max-h-[92vh]">
           {/* Modal Toolbar */}
-          <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
-                ใบเสร็จรับเงิน · {receipt.receiptNo}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {format === '58mm'
-                  ? 'สำหรับ Gprinter AY-AN581 (58 มม.): บน iPhone แนะนำกด "บันทึก / แชร์สลิป (58 มม.)" ส่งเข้าแอปเครื่องพิมพ์บลูทูธ'
-                  : 'รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และบันทึกรูปส่งต่อเข้าแอปพิมพ์บลูทูธ'}
-              </p>
-              {exportMessage && (
-                <p className="text-xs font-medium text-blue-700 mt-1">{exportMessage}</p>
-              )}
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-col gap-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                  ใบเสร็จรับเงิน · {receipt.receiptNo}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {format === '58mm'
+                    ? 'รองรับพิมพ์บลูทูธตรงจากเว็บ (Chrome / Android / Bluefy บน iPhone) และแชร์ส่งเข้าแอปเครื่องพิมพ์สำหรับ Gprinter AY-AN581'
+                    : 'รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และพิมพ์ตรงเข้าเครื่องบลูทูธ'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            {exportMessage && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs font-medium ${
+                  exportIsWarning
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-blue-50 border-blue-200 text-blue-800'
+                }`}
+              >
+                {exportMessage}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
               <div className="inline-flex p-1 bg-slate-100 rounded-lg border border-slate-200">
                 <button
                   type="button"
@@ -426,35 +289,65 @@ export function ReceiptPrintModal({
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={savingImage}
-                onClick={handleShareOrDownloadImage}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
-              >
-                {canShareFiles ? (
-                  <Share2 className="w-4 h-4" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-                {savingImage ? 'กำลังสร้างรูป...' : `บันทึก / แชร์สลิป (${format === '58mm' ? '58 มม.' : '80 มม.'})`}
-              </button>
+              {format !== 'a4' && (
+                <button
+                  type="button"
+                  disabled={printingBluetooth}
+                  onClick={handleDirectBluetoothPrint}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Bluetooth className="w-4 h-4" />
+                  {printingBluetooth
+                    ? 'กำลังส่งพิมพ์บลูทูธ...'
+                    : connectedPrinter
+                      ? `พิมพ์บลูทูธ (${connectedPrinter})`
+                      : `พิมพ์บลูทูธตรง (${format === '58mm' ? '58 มม.' : '80 มม.'})`}
+                </button>
+              )}
+
+              {format !== 'a4' && capabilities.hasSerial && (
+                <button
+                  type="button"
+                  disabled={printingSerial}
+                  onClick={handleDirectSerialPrint}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Usb className="w-4 h-4" />
+                  {printingSerial ? 'กำลังพิมพ์...' : 'พิมพ์ USB / COM'}
+                </button>
+              )}
+
+              {format !== 'a4' && (
+                <button
+                  type="button"
+                  disabled={savingImage}
+                  onClick={handleShareOrDownloadImage}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  {canShareFiles ? (
+                    <Share2 className="w-4 h-4" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  {savingImage
+                    ? 'กำลังสร้างรูป...'
+                    : canShareFiles
+                      ? `แชร์สลิป (${format === '58mm' ? '58 มม.' : '80 มม.'})`
+                      : `บันทึกรูป (${format === '58mm' ? '58 มม.' : '80 มม.'})`}
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={handlePrint}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  format === 'a4'
+                    ? 'bg-blue-700 hover:bg-blue-800 text-white'
+                    : 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
+                }`}
               >
                 <Printer className="w-4 h-4" />
-                สั่งพิมพ์ ({format === '58mm' ? '58 มม.' : format === '80mm' ? '80 มม.' : 'A4'})
-              </button>
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              >
-                <X className="w-5 h-5" />
+                สั่งพิมพ์หน้าเว็บ ({format === '58mm' ? '58 มม.' : format === '80mm' ? '80 มม.' : 'A4'})
               </button>
             </div>
           </div>
