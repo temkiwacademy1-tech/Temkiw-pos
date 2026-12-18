@@ -112,7 +112,7 @@ export function ReceiptPrintModal({
       setExportIsWarning(true);
       setExportMessage(
         capabilities.isIOS
-          ? 'Safari บน iPhone บล็อกการเชื่อมบลูทูธตรงจากเว็บ: หากต้องการพิมพ์ตรงเข้าเครื่องบลูทูธในเว็บนี้ ให้เปิดเว็บด้วยแอป "Bluefy" บน iPhone หรือใช้ Chrome บน Android / คอมพิวเตอร์ (หรือกด "แชร์สลิป" เพื่อส่งเข้าแอปเครื่องพิมพ์โดยไม่ต้องบันทึกรูปลงอัลบั้ม)'
+          ? 'ระบบ iPhone (Safari) ของ Apple ไม่อนุญาตให้เว็บไซต์ใดๆ เชื่อมบลูทูธตรงถึงเครื่องพิมพ์ใบเสร็จ: บน iPhone ให้กดปุ่ม "แชร์สลิป" ส่งตรงเข้าแอปเครื่องพิมพ์ (ไม่ต้องบันทึกรูปลงอัลบั้ม) หรือใช้ Android / คอมพิวเตอร์ (Chrome) เพื่อกดพิมพ์บลูทูธตรงจากเว็บได้ทันทีครับ'
           : 'เบราว์เซอร์นี้ไม่รองรับ Web Bluetooth กรุณาใช้ Chrome หรือ Edge เพื่อพิมพ์บลูทูธตรงจากเว็บ'
       );
       return;
@@ -224,7 +224,7 @@ export function ReceiptPrintModal({
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {format === '58mm'
-                    ? 'รองรับพิมพ์บลูทูธตรงจากเว็บ (Chrome / Android / Bluefy บน iPhone) และแชร์ส่งเข้าแอปเครื่องพิมพ์สำหรับ Gprinter AY-AN581'
+                    ? 'รองรับพิมพ์บลูทูธตรงจากเว็บ (Android / คอมพิวเตอร์ Chrome) และกด "แชร์สลิป" ส่งเข้าแอปเครื่องพิมพ์บน iPhone สำหรับ Gprinter AY-AN581'
                     : 'รองรับสลิป 58 มม. (Gprinter AY-AN581), 80 มม., A4 และพิมพ์ตรงเข้าเครื่องบลูทูธ'}
                 </p>
               </div>

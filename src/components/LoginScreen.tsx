@@ -34,7 +34,21 @@ export function LoginScreen({
       await onRefreshAccess();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'เข้าสู่ระบบ Google ไม่สำเร็จ';
-      if (!msg.includes('popup-closed-by-user')) {
+      const lower = msg.toLowerCase();
+      if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
+        return;
+      }
+      if (lower.includes('disallowed_useragent')) {
+        setError(
+          'Google ไม่อนุญาตให้เข้าสู่ระบบผ่านเบราว์เซอร์ภายในแอปนี้ กรุณาเปิดเว็บไซต์ด้วย Safari (บน iPhone) หรือ Chrome (บน Android / คอมพิวเตอร์) ครับ'
+        );
+      } else if (lower.includes('popup-blocked')) {
+        setError('เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ Google กรุณาอนุญาตป๊อปอัป (Pop-ups) แล้วลองใหม่อีกครั้ง');
+      } else if (lower.includes('unauthorized-domain')) {
+        setError('โดเมนนี้ยังไม่ได้รับอนุญาตใน Firebase Authentication (Authorized domains)');
+      } else if (lower.includes('network-request-failed')) {
+        setError('เชื่อมต่ออินเทอร์เน็ตไม่ได้ กรุณาตรวจสอบสัญญาณเน็ตแล้วลองใหม่อีกครั้ง');
+      } else {
         setError(msg);
       }
     } finally {
