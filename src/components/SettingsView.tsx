@@ -1,6 +1,24 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, KeyRound, Mail, Save, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Mail,
+  MessageCircle,
+  RefreshCw,
+  Save,
+  Send,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import type { ShopAccessEntry } from '../lib/firestorePos.ts';
+import {
+  fetchIntegrationStatus,
+  sendLineTestNotification,
+  type IntegrationStatusResponse,
+} from '../lib/lineAndSlipApi.ts';
+import { formatPromptPayDisplay, isValidPromptPayId } from '../lib/promptpay.ts';
 import type { ShopSettings, StaffAccountPublic, TableState } from '../types.ts';
 
 interface SettingsViewProps {
@@ -71,6 +89,35 @@ export function SettingsView({
   // Reset PIN inline state
   const [resetPinId, setResetPinId] = useState<string | null>(null);
   const [resetPinValue, setResetPinValue] = useState('');
+
+  // LINE OA & Slip Verification Integration Status
+  const [integrationStatus, setIntegrationStatus] =
+    useState<IntegrationStatusResponse | null>(null);
+  const [loadingIntegration, setLoadingIntegration] = useState(false);
+  const [testingLine, setTestingLine] = useState(false);
+  const [lineTestMsg, setLineTestMsg] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const webhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/line/webhook`
+      : '/api/line/webhook';
+
+  async function loadIntegrationStatus() {
+    setLoadingIntegration(true);
+    try {
+      const status = await fetchIntegrationStatus();
+      setIntegrationStatus(status);
+    } finally {
+      setLoadingIntegration(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadIntegrationStatus();
+  }, []);
 
   useEffect(() => {
     setFormSettings(settings);
@@ -156,12 +203,49 @@ export function SettingsView({
     }
   }
 
+  async function handleCopyWebhook() {
+    try {
+      await navigator.clipboard.writeText(webhookUrl);
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 2000);
+    } catch {
+      setLineTestMsg({
+        ok: false,
+        text: 'คัดลอกอัตโนมัติไม่ได้ กรุณาเลือกคัดลอกลิงก์ Webhook ด้วยตนเอง',
+      });
+    }
+  }
+
+  async function handleTestLinePush() {
+    setTestingLine(true);
+    setLineTestMsg(null);
+    try {
+      const res = await sendLineTestNotification();
+      if (res.ok) {
+        setLineTestMsg({
+          ok: true,
+          text: 'ส่งข้อความทดสอบเข้า LINE OA เรียบร้อยแล้ว',
+        });
+      } else {
+        setLineTestMsg({
+          ok: false,
+          text: res.error || 'ยังไม่สามารถส่งข้อความได้ กรุณาตรวจค่าตัวแปรบนเซิร์ฟเวอร์',
+        });
+      }
+    } finally {
+      setTestingLine(false);
+    }
+  }
+
+  const promptPayOk = isValidPromptPayId(formSettings.promptPayId);
+
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-      {/* Left: Table Rates & Shop Receipt Config */}
+      {/* Left: Table Rates, Shop Receipt Config & LINE OA Status */}
+      <div className="xl:col-span-7 space-y-6">
       <form
         onSubmit={handleSaveAll}
-        className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
@@ -327,7 +411,7 @@ export function SettingsView({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                รหัส PromptPay ร้าน (แสดงตอนชำระโอน)
+                รหัส PromptPay ร้าน (สร้าง QR สแกนจ่ายยอดตรง)
               </label>
               <input
                 type="text"
@@ -335,9 +419,20 @@ export function SettingsView({
                 onChange={(e) =>
                   setFormSettings({ ...formSettings, promptPayId: e.target.value })
                 }
-                placeholder="เบอร์โทร หรือ เลขประจำตัวประชาชน"
+                placeholder="เบอร์มือถือ 10 หลัก หรือ บัตรประชาชน 13 หลัก"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
               />
+              {formSettings.promptPayId.trim() && (
+                <p
+                  className={`text-[11px] mt-1 ${
+                    promptPayOk ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {promptPayOk
+                    ? `พร้อมสร้าง QR PromptPay: ${formatPromptPayDisplay(formSettings.promptPayId)}`
+                    : 'กรุณากรอกเบอร์มือถือ 10 หลัก เลขบัตรประชาชน/ภาษี 13 หลัก หรือ e-Wallet 15 หลัก'}
+                </p>
+              )}
             </div>
           </div>
 
@@ -376,6 +471,128 @@ export function SettingsView({
           </p>
         )}
       </form>
+
+      {/* PromptPay · LINE OA · Slip Verification Status */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
+              <MessageCircle className="w-4 h-4 text-blue-700" />
+              พร้อมเพย์ · แจ้งเตือน LINE OA · ตรวจสอบสลิปอัตโนมัติ
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              คีย์ลับและรหัสเชื่อมต่อถูกเก็บไว้ฝั่งเซิร์ฟเวอร์เท่านั้น เพื่อความปลอดภัยของร้าน
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loadingIntegration}
+            onClick={() => void loadIntegrationStatus()}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
+            รีเฟรชสถานะ
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+            <span className="text-slate-700">PromptPay QR Code</span>
+            <span className={promptPayOk ? 'font-semibold text-emerald-700' : 'font-semibold text-amber-700'}>
+              {promptPayOk ? 'พร้อมใช้งาน' : 'ยังไม่กรอกเลข'}
+            </span>
+          </div>
+          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+            <span className="text-slate-700">LINE OA รับสลิป &amp; ตอบกลับอัตโนมัติ</span>
+            <span className={integrationStatus?.lineWebhookReady ? 'font-semibold text-emerald-700' : 'font-semibold text-slate-500'}>
+              {integrationStatus === null
+                ? 'ไม่พบเซิร์ฟเวอร์'
+                : integrationStatus.lineWebhookReady
+                  ? 'เชื่อมต่อแล้ว'
+                  : 'รอตั้งค่า'}
+            </span>
+          </div>
+          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+            <span className="text-slate-700">LINE OA แจ้งเตือนบิลให้ร้าน</span>
+            <span className={integrationStatus?.linePushConfigured ? 'font-semibold text-emerald-700' : 'font-semibold text-slate-500'}>
+              {integrationStatus === null
+                ? 'ไม่พบเซิร์ฟเวอร์'
+                : integrationStatus.linePushConfigured
+                  ? 'เชื่อมต่อแล้ว'
+                  : 'รอตั้งค่า'}
+            </span>
+          </div>
+          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+            <span className="text-slate-700">ตรวจสลิปอัตโนมัติ</span>
+            <span className={integrationStatus?.slipConfigured ? 'font-semibold text-emerald-700' : 'font-semibold text-slate-500'}>
+              {integrationStatus === null
+                ? 'ไม่พบเซิร์ฟเวอร์'
+                : integrationStatus.slipConfigured
+                  ? `เปิดใช้ (${integrationStatus.slipProvider === 'slipok' ? 'SlipOK' : 'EasySlip'})`
+                  : 'รอตั้งค่า API'}
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-xs font-semibold text-slate-700">
+            Webhook URL สำหรับนำไปวางใน LINE Developers Console
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={webhookUrl}
+              className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-xs font-mono text-slate-800"
+            />
+            <button
+              type="button"
+              onClick={() => void handleCopyWebhook()}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+            >
+              {copiedWebhook ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedWebhook ? 'คัดลอกแล้ว' : 'คัดลอก'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={testingLine}
+            onClick={() => void handleTestLinePush()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {testingLine ? 'กำลังส่ง...' : 'ทดสอบส่งข้อความ LINE'}
+          </button>
+          {lineTestMsg && (
+            <span className={`text-xs font-medium ${lineTestMsg.ok ? 'text-emerald-700' : 'text-red-600'}`}>
+              {lineTestMsg.text}
+            </span>
+          )}
+        </div>
+
+        <ol className="text-xs text-slate-600 space-y-1.5 list-decimal list-inside bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+          <li>
+            สร้าง Messaging API Channel ใน LINE Developers Console แล้วนำ{' '}
+            <span className="font-mono text-slate-800">LINE_CHANNEL_ACCESS_TOKEN</span> และ{' '}
+            <span className="font-mono text-slate-800">LINE_CHANNEL_SECRET</span> ไปตั้งค่าใน Environment Variables ของเซิร์ฟเวอร์ (เช่น Render)
+          </li>
+          <li>
+            นำ Webhook URL ด้านบนไปวางและเปิด Use webhook จากนั้นเพิ่มบอทเข้าแชท/กลุ่มร้านแล้วพิมพ์คำว่า{' '}
+            <span className="font-semibold text-slate-800">id</span> เพื่อรับค่า{' '}
+            <span className="font-mono text-slate-800">LINE_TARGET_ID</span> มาใส่บนเซิร์ฟเวอร์
+          </li>
+          <li>
+            หากต้องการตรวจสลิปอัตโนมัติ ให้สมัคร SlipOK หรือ EasySlip แล้วตั้งค่า{' '}
+            <span className="font-mono text-slate-800">SLIPOK_BRANCH_ID</span> +{' '}
+            <span className="font-mono text-slate-800">SLIPOK_API_KEY</span> (หรือ{' '}
+            <span className="font-mono text-slate-800">EASYSLIP_API_KEY</span>) บนเซิร์ฟเวอร์
+          </li>
+        </ol>
+      </div>
+      </div>
 
       {/* Right: Google Staff Access, Terminal Staff PINs & Owner PIN */}
       <div className="xl:col-span-5 space-y-6">

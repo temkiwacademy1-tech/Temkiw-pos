@@ -200,6 +200,7 @@ service cloud.firestore {
           'customerName', 'cashierName', 'cashierRole', 'cashierUid', 'lines',
           'tableSubtotal', 'itemsSubtotal', 'discountAmount', 'discountNote',
           'grandTotal', 'paymentMethod', 'cashReceived', 'changeAmount',
+          'slipVerified', 'slipRef', 'slipSender',
           'status', 'voidReason', 'voidedBy', 'voidedAtMs', 'createdAtMs', 'createdAt', 'updatedAt'
         ]) &&
         data.shopId == 'temkiw-academy' &&
@@ -223,6 +224,9 @@ service cloud.firestore {
         data.paymentMethod in ['cash', 'transfer', 'card'] &&
         data.cashReceived is number && data.cashReceived >= 0 &&
         data.changeAmount is number && data.changeAmount >= 0 &&
+        (!('slipVerified' in data) || data.slipVerified is bool) &&
+        (!('slipRef' in data) || (data.slipRef is string && data.slipRef.size() <= 80)) &&
+        (!('slipSender' in data) || (data.slipSender is string && data.slipSender.size() <= 100)) &&
         data.status in ['paid', 'voided'] &&
         (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 160)) &&
         (!('voidedBy' in data) || (data.voidedBy is string && data.voidedBy.size() <= 80)) &&

@@ -1,5 +1,16 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { Banknote, CreditCard, QrCode, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Banknote,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  Loader2,
+  QrCode,
+  Share2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   calculateTableFee,
   formatCurrency,
@@ -7,6 +18,12 @@ import {
   formatDurationThai,
 } from '../lib/billing.ts';
 import { formatFriendlyFirestoreError } from '../lib/firebase.ts';
+import { verifySlipFile, type SlipVerifyResponse } from '../lib/lineAndSlipApi.ts';
+import {
+  formatPromptPayDisplay,
+  generatePromptPayQrDataUrl,
+  isValidPromptPayId,
+} from '../lib/promptpay.ts';
 import type {
   PaymentMethod,
   Product,
@@ -27,6 +44,10 @@ interface CheckoutModalProps {
     discountNote: string;
     paymentMethod: PaymentMethod;
     cashReceived: number;
+    slipVerified?: boolean;
+    slipRef?: string;
+    slipSender?: string;
+    sendLineAlert?: boolean;
   }) => Promise<void>;
   onConfirmWalkInCheckout: (payload: {
     items: Array<{ productId: string; quantity: number }>;
@@ -35,6 +56,10 @@ interface CheckoutModalProps {
     discountNote: string;
     paymentMethod: PaymentMethod;
     cashReceived: number;
+    slipVerified?: boolean;
+    slipRef?: string;
+    slipSender?: string;
+    sendLineAlert?: boolean;
   }) => Promise<void>;
 }
 
@@ -59,6 +84,13 @@ export function CheckoutModal({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [error, setError] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrError, setQrError] = useState('');
+  const [verifyingSlip, setVerifyingSlip] = useState(false);
+  const [slipResult, setSlipResult] = useState<SlipVerifyResponse | null>(null);
+  const [slipVerifiedAmount, setSlipVerifiedAmount] = useState<number | null>(null);
+  const [sendLineAlert, setSendLineAlert] = useState(true);
+  const slipFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const summary = useMemo(() => {
     if (mode === 'table' && table) {
@@ -133,6 +165,101 @@ export function CheckoutModal({
       ? Math.max(0, Math.round((parsedCash - grandTotal) * 100) / 100)
       : 0;
   const cashInsufficient = paymentMethod === 'cash' && parsedCash + 0.001 < grandTotal;
+  const promptPayValid = isValidPromptPayId(settings.promptPayId);
+
+  useEffect(() => {
+    if (paymentMethod !== 'transfer' || !promptPayValid) {
+      setQrDataUrl('');
+      setQrError('');
+      return;
+    }
+    let cancelled = false;
+    generatePromptPayQrDataUrl(settings.promptPayId, grandTotal, 320)
+      .then((url) => {
+        if (!cancelled) {
+          setQrDataUrl(url);
+          setQrError('');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setQrDataUrl('');
+          setQrError(err instanceof Error ? err.message : 'ไม่สามารถสร้าง QR พร้อมเพย์ได้');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [paymentMethod, promptPayValid, settings.promptPayId, grandTotal]);
+
+  useEffect(() => {
+    if (
+      slipResult?.status === 'verified' &&
+      slipVerifiedAmount !== null &&
+      Math.abs(slipVerifiedAmount - grandTotal) > 0.01
+    ) {
+      setSlipResult(null);
+      setSlipVerifiedAmount(null);
+    }
+  }, [grandTotal, slipResult, slipVerifiedAmount]);
+
+  async function handleSlipFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setVerifyingSlip(true);
+    setError('');
+    try {
+      const res = await verifySlipFile(file, grandTotal);
+      setSlipResult(res);
+      setSlipVerifiedAmount(res.status === 'verified' ? grandTotal : null);
+    } catch (err) {
+      setSlipResult({
+        ok: false,
+        configured: false,
+        provider: 'none',
+        status: 'error',
+        message: err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบสลิปได้',
+      });
+      setSlipVerifiedAmount(null);
+    } finally {
+      setVerifyingSlip(false);
+    }
+  }
+
+  async function handleSaveOrShareQr(modeAction: 'download' | 'share') {
+    if (!qrDataUrl) return;
+    const fileName = `promptpay-${grandTotal.toFixed(2)}.png`;
+    try {
+      const resp = await fetch(qrDataUrl);
+      const blob = await resp.blob();
+      if (modeAction === 'share') {
+        const file = new File([blob], fileName, { type: 'image/png' });
+        if (
+          typeof navigator !== 'undefined' &&
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [file] })
+        ) {
+          await navigator.share({
+            files: [file],
+            title: `PromptPay QR ฿${formatCurrency(grandTotal)}`,
+          });
+          return;
+        }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setError('ไม่สามารถบันทึกรูป QR ได้ กรุณาลองอีกครั้ง');
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -149,12 +276,25 @@ export function CheckoutModal({
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      const isSlipVerified =
+        paymentMethod === 'transfer' &&
+        slipResult?.status === 'verified' &&
+        slipVerifiedAmount !== null &&
+        Math.abs(slipVerifiedAmount - grandTotal) <= 0.01;
       const payload = {
         customerName: customerName.trim() || 'ลูกค้าทั่วไป',
         discountAmount: numericDiscount,
         discountNote: discountNote.trim(),
         paymentMethod,
         cashReceived: paymentMethod === 'cash' ? Math.max(grandTotal, parsedCash) : grandTotal,
+        ...(isSlipVerified
+          ? {
+              slipVerified: true,
+              ...(slipResult.transRef ? { slipRef: slipResult.transRef } : {}),
+              ...(slipResult.senderName ? { slipSender: slipResult.senderName } : {}),
+            }
+          : {}),
+        sendLineAlert,
       };
       if (mode === 'table') {
         await onConfirmTableCheckout(payload);
@@ -351,14 +491,147 @@ export function CheckoutModal({
             </div>
           )}
 
-          {paymentMethod === 'transfer' && settings.promptPayId && (
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center justify-between">
-              <span>เลข PromptPay ร้านสำหรับตรวจสอบยอดโอน</span>
-              <span className="font-mono font-bold text-sm text-slate-900">
-                {settings.promptPayId}
-              </span>
+          {paymentMethod === 'transfer' && (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+              {promptPayValid ? (
+                <div className="flex flex-col sm:flex-row items-center gap-4">
+                  <div className="bg-white border border-slate-200 rounded-lg p-2.5 shrink-0">
+                    {qrDataUrl ? (
+                      <img
+                        src={qrDataUrl}
+                        alt="PromptPay QR Code"
+                        className="w-40 h-40 object-contain"
+                      />
+                    ) : (
+                      <div className="w-40 h-40 flex items-center justify-center text-xs text-slate-400">
+                        {qrError || 'กำลังสร้าง QR...'}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex-1 w-full space-y-2 text-center sm:text-left">
+                    <p className="text-xs font-semibold text-blue-800 uppercase tracking-wide">
+                      PromptPay QR · สแกนจ่ายยอดตรง
+                    </p>
+                    <p className="font-mono text-2xl font-bold tabular-nums text-slate-900">
+                      ฿{formatCurrency(grandTotal)}
+                    </p>
+                    <p className="text-xs text-slate-600 font-mono">
+                      พร้อมเพย์: {formatPromptPayDisplay(settings.promptPayId)}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={!qrDataUrl}
+                        onClick={() => void handleSaveOrShareQr('share')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        แชร์ QR
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!qrDataUrl}
+                        onClick={() => void handleSaveOrShareQr('download')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        บันทึกรูป QR
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                  <div>
+                    <p className="font-semibold">ยังไม่ได้ตั้งค่าเลขพร้อมเพย์ (PromptPay)</p>
+                    <p className="mt-0.5 text-amber-800">
+                      กรุณาไปที่เมนู &quot;ตั้งค่า &amp; พนักงาน&quot; แล้วกรอกเบอร์มือถือ 10 หลัก เลขบัตรประชาชน 13 หลัก หรือ e-Wallet 15 หลัก เพื่อสร้าง QR Code รับเงินอัตโนมัติ
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Slip Verification Upload */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      ตรวจสอบสลิปโอนเงิน
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      แนบรูปสลิปเพื่อตรวจยอดจริง ป้องกันสลิปซ้ำ และบันทึกลงใบเสร็จ
+                    </p>
+                  </div>
+                  <input
+                    ref={slipFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/*"
+                    onChange={(e) => void handleSlipFileChange(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={verifyingSlip}
+                    onClick={() => slipFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 text-blue-800 text-xs font-semibold disabled:opacity-50"
+                  >
+                    {verifyingSlip ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    {verifyingSlip ? 'กำลังตรวจสอบ...' : 'อัปโหลดรูปสลิป'}
+                  </button>
+                </div>
+
+                {slipResult && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-1 ${
+                      slipResult.status === 'verified'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : slipResult.status === 'unconfigured'
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <p className="font-semibold flex items-center gap-1.5">
+                      {slipResult.status === 'verified' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      {slipResult.message}
+                    </p>
+                    {slipResult.amount !== undefined && (
+                      <p className="font-mono">
+                        ยอดในสลิป: ฿{formatCurrency(slipResult.amount)}
+                      </p>
+                    )}
+                    {slipResult.senderName && (
+                      <p>ผู้โอน: {slipResult.senderName}</p>
+                    )}
+                    {slipResult.transRef && (
+                      <p className="font-mono break-all">
+                        เลขอ้างอิง: {slipResult.transRef}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          {/* LINE OA Notification Toggle */}
+          <label className="flex items-center gap-2 text-xs text-slate-700 select-none cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendLineAlert}
+              onChange={(e) => setSendLineAlert(e.target.checked)}
+              className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            <span>ส่งแจ้งเตือนสรุปใบเสร็จนี้เข้า LINE OA อัตโนมัติ (เมื่อตั้งค่าบนเซิร์ฟเวอร์แล้ว)</span>
+          </label>
 
           {/* Totals */}
           <div className="pt-3 border-t border-slate-200 flex items-baseline justify-between">

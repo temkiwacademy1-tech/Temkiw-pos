@@ -634,6 +634,9 @@ export function subscribePosData(
             paymentMethod: (d.paymentMethod || 'cash') as PaymentMethod,
             cashReceived: Number(d.cashReceived || 0),
             changeAmount: Number(d.changeAmount || 0),
+            ...(d.slipVerified === true ? { slipVerified: true } : {}),
+            ...(d.slipRef ? { slipRef: String(d.slipRef) } : {}),
+            ...(d.slipSender ? { slipSender: String(d.slipSender) } : {}),
             status: (d.status || 'paid') as Receipt['status'],
             ...(d.voidReason ? { voidReason: String(d.voidReason) } : {}),
             ...(d.voidedBy ? { voidedBy: String(d.voidedBy) } : {}),
@@ -1089,6 +1092,9 @@ export const firestorePosApi = {
       discountNote: string;
       paymentMethod: PaymentMethod;
       cashReceived: number;
+      slipVerified?: boolean;
+      slipRef?: string;
+      slipSender?: string;
     },
     actor: { displayName: string; role: UserRole },
     fallbackContext?: { table?: TableState | null; settings?: ShopSettings | null }
@@ -1253,6 +1259,16 @@ export const firestorePosApi = {
       const cashierName = String(actor.displayName || '').trim().slice(0, 80) || 'พนักงาน';
       const cashierRole: UserRole = actor.role === 'owner' ? 'owner' : 'staff';
 
+      const slipVerified = paymentMethod === 'transfer' && payload.slipVerified === true;
+      const slipRef =
+        paymentMethod === 'transfer' && payload.slipRef
+          ? String(payload.slipRef).trim().slice(0, 80)
+          : '';
+      const slipSender =
+        paymentMethod === 'transfer' && payload.slipSender
+          ? String(payload.slipSender).trim().slice(0, 100)
+          : '';
+
       return {
         stamp,
         nextCounter,
@@ -1276,6 +1292,9 @@ export const firestorePosApi = {
           paymentMethod,
           cashReceived,
           changeAmount,
+          ...(slipVerified ? { slipVerified: true } : {}),
+          ...(slipRef ? { slipRef } : {}),
+          ...(slipSender ? { slipSender } : {}),
           status: 'paid' as const,
           createdAtMs: now,
           createdAt: serverTimestamp(),
@@ -1299,6 +1318,9 @@ export const firestorePosApi = {
           paymentMethod,
           cashReceived,
           changeAmount,
+          ...(slipVerified ? { slipVerified: true } : {}),
+          ...(slipRef ? { slipRef } : {}),
+          ...(slipSender ? { slipSender } : {}),
           status: 'paid' as const,
           createdAt: now,
         } satisfies Receipt,

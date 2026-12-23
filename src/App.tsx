@@ -27,6 +27,7 @@ import {
   verifyStaffPinLogin,
   type ShopAccessEntry,
 } from './lib/firestorePos.ts';
+import { notifyLineReceipt } from './lib/lineAndSlipApi.ts';
 import type {
   PaymentMethod,
   Product,
@@ -573,6 +574,10 @@ export default function App() {
             discountNote: string;
             paymentMethod: PaymentMethod;
             cashReceived: number;
+            slipVerified?: boolean;
+            slipRef?: string;
+            slipSender?: string;
+            sendLineAlert?: boolean;
           }) => {
             const receipt = await runAction(() =>
               firestorePosApi.checkoutTable(
@@ -587,6 +592,9 @@ export default function App() {
             );
             setCheckoutTableId(null);
             setActiveReceipt(receipt);
+            if (payload.sendLineAlert) {
+              void notifyLineReceipt(receipt).catch(() => {});
+            }
           }}
           onConfirmWalkInCheckout={async () => {}}
         />

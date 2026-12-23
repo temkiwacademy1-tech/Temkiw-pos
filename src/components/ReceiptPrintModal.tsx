@@ -509,6 +509,24 @@ function Thermal80mmDocument({
           <span>ชำระโดย:</span>
           <span>{PAYMENT_LABEL[receipt.paymentMethod]}</span>
         </div>
+        {receipt.slipVerified && (
+          <div className="flex justify-between font-semibold">
+            <span>สถานะสลิป:</span>
+            <span>ตรวจสอบแล้ว</span>
+          </div>
+        )}
+        {receipt.slipSender && (
+          <div className="flex justify-between gap-2">
+            <span className="shrink-0">ผู้โอน:</span>
+            <span className="text-right break-words min-w-0">{receipt.slipSender}</span>
+          </div>
+        )}
+        {receipt.slipRef && (
+          <div className="flex justify-between gap-2">
+            <span className="shrink-0">อ้างอิงสลิป:</span>
+            <span className="font-mono text-right break-all min-w-0">{receipt.slipRef}</span>
+          </div>
+        )}
         {receipt.paymentMethod === 'cash' && (
           <>
             <div className="flex justify-between">
@@ -576,7 +594,15 @@ function FormalA4Document({
           <p>
             <span className="font-semibold">ช่องทางชำระเงิน:</span>{' '}
             {PAYMENT_LABEL[receipt.paymentMethod]}
+            {receipt.slipVerified ? ' (ตรวจสลิปแล้ว)' : ''}
           </p>
+          {receipt.slipRef && (
+            <p>
+              <span className="font-semibold">เลขอ้างอิงสลิป:</span>{' '}
+              <span className="font-mono">{receipt.slipRef}</span>
+              {receipt.slipSender ? ` · ผู้โอน: ${receipt.slipSender}` : ''}
+            </p>
+          )}
         </div>
         <div className="space-y-1 text-right tabular-nums">
           <p>

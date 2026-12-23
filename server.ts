@@ -30,10 +30,26 @@ import {
   verifySessionToken,
   voidReceipt,
 } from './server/store.ts';
+import {
+  formatReceiptLineMessage,
+  getIntegrationStatus,
+  handleLineWebhookEvents,
+  linePushText,
+  verifyFirebaseIdToken,
+  verifyLineWebhookSignature,
+  verifySlipImageBuffer,
+  type LineWebhookEvent,
+} from './server/lineSlipService.ts';
 import type { StaffAccountPublic, UserRole } from './src/types.ts';
 
 interface AuthenticatedRequest extends Request {
   user?: StaffAccountPublic;
+  firebaseAuth?: {
+    uid: string;
+    email: string;
+    role: UserRole;
+  };
+  rawBody?: Buffer;
 }
 
 interface AuthedSocket extends WebSocket {
@@ -42,11 +58,111 @@ interface AuthedSocket extends WebSocket {
 }
 
 const PORT = 3000;
+const PRIMARY_OWNER_EMAIL = 'temkiwacademy1@gmail.com';
+const MAX_SLIP_BYTES = 5 * 1024 * 1024;
+const ALLOWED_SLIP_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function loadFirebaseWebConfig(): { projectId: string; firestoreDatabaseId: string } {
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    return {
+      projectId: String(parsed.projectId || process.env.FIREBASE_PROJECT_ID || '').trim(),
+      firestoreDatabaseId: String(parsed.firestoreDatabaseId || '(default)').trim(),
+    };
+  } catch {
+    return {
+      projectId: String(process.env.FIREBASE_PROJECT_ID || '').trim(),
+      firestoreDatabaseId: String(process.env.FIREBASE_DATABASE_ID || '(default)').trim(),
+    };
+  }
+}
+
+const firebaseWebConfig = loadFirebaseWebConfig();
+
+async function resolveShopRoleFromFirebase(
+  uid: string,
+  email: string,
+  idToken: string
+): Promise<UserRole | null> {
+  const normalized = email.toLowerCase();
+  if (normalized === PRIMARY_OWNER_EMAIL) return 'owner';
+  if (!firebaseWebConfig.projectId) return null;
+
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseWebConfig.projectId
+  )}/databases/${encodeURIComponent(firebaseWebConfig.firestoreDatabaseId)}/documents`;
+  const headers = { Authorization: `Bearer ${idToken}` };
+
+  try {
+    const adminResp = await fetch(`${base}/admins/${encodeURIComponent(uid)}`, { headers });
+    if (adminResp.ok) return 'owner';
+  } catch {
+    // Continue to shopAccess check
+  }
+
+  try {
+    const accessResp = await fetch(
+      `${base}/shopAccess/${encodeURIComponent(normalized)}`,
+      { headers }
+    );
+    if (!accessResp.ok) return null;
+    const docJson = (await accessResp.json()) as {
+      fields?: {
+        isActive?: { booleanValue?: boolean };
+        role?: { stringValue?: string };
+      };
+    };
+    if (docJson.fields?.isActive?.booleanValue !== true) return null;
+    return docJson.fields?.role?.stringValue === 'owner' ? 'owner' : 'staff';
+  } catch {
+    return null;
+  }
+}
+
+function getAllowedCorsOrigins(): Set<string> {
+  const raw = String(process.env.ALLOWED_CORS_ORIGINS || '').trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+}
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '6mb',
+      verify: (req, _res, buf) => {
+        (req as AuthenticatedRequest).rawBody = Buffer.from(buf);
+      },
+    })
+  );
+
+  const allowedOrigins = getAllowedCorsOrigins();
+  if (allowedOrigins.size > 0) {
+    app.use(['/api/line', '/api/slips'], (req, res, next) => {
+      const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+      if (origin && allowedOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        if (req.method === 'OPTIONS') {
+          res.sendStatus(204);
+          return;
+        }
+      }
+      next();
+    });
+  }
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -123,6 +239,51 @@ async function startServer() {
       res.status(403).json({ error: 'สิทธิ์เฉพาะเจ้าของร้านเท่านั้น' });
       return;
     }
+    next();
+  }
+
+  async function requireFirebaseAuth(
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+      return;
+    }
+
+    // Legacy local session token support
+    const legacyUser = verifySessionToken(token);
+    if (legacyUser) {
+      req.user = legacyUser;
+      req.firebaseAuth = {
+        uid: legacyUser.id,
+        email: legacyUser.username,
+        role: legacyUser.role,
+      };
+      next();
+      return;
+    }
+
+    const decoded = await verifyFirebaseIdToken(token);
+    if (!decoded || !decoded.emailVerified || !decoded.email) {
+      res.status(401).json({ error: 'เซสชัน Google หมดอายุ กรุณาเข้าสู่ระบบใหม่' });
+      return;
+    }
+
+    const role = await resolveShopRoleFromFirebase(decoded.uid, decoded.email, token);
+    if (!role) {
+      res.status(403).json({ error: 'บัญชีนี้ไม่มีสิทธิ์ใช้งานระบบร้าน TEMKIW ACADEMY' });
+      return;
+    }
+
+    req.firebaseAuth = {
+      uid: decoded.uid,
+      email: decoded.email,
+      role,
+    };
     next();
   }
 
@@ -422,6 +583,152 @@ async function startServer() {
       res.json({ staff, snapshot: getSnapshotForRole(req.user!.role) });
     } catch (err) {
       next(err);
+    }
+  });
+
+  // PromptPay / LINE OA / Slip Verification routes
+  app.post('/api/line/webhook', (req: AuthenticatedRequest, res: Response) => {
+    const secretConfigured = Boolean(String(process.env.LINE_CHANNEL_SECRET || '').trim());
+    if (!secretConfigured) {
+      res.status(503).json({ error: 'LINE_CHANNEL_SECRET is not configured' });
+      return;
+    }
+
+    const signature = String(req.headers['x-line-signature'] || '');
+    const rawBody = req.rawBody;
+    if (!rawBody || !verifyLineWebhookSignature(rawBody, signature)) {
+      res.status(401).json({ error: 'Invalid LINE signature' });
+      return;
+    }
+
+    const events = Array.isArray((req.body as { events?: unknown })?.events)
+      ? ((req.body as { events: LineWebhookEvent[] }).events)
+      : [];
+
+    // Respond 200 immediately so LINE does not retry duplicate slip verification
+    res.status(200).json({ ok: true });
+    if (events.length > 0) {
+      void handleLineWebhookEvents(events).catch((err) => {
+        console.error('Unhandled LINE webhook processing error:', err);
+      });
+    }
+  });
+
+  app.get('/api/line/status', requireFirebaseAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getIntegrationStatus());
+  });
+
+  app.post('/api/slips/verify', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        imageBase64?: unknown;
+        mimeType?: unknown;
+        expectedAmount?: unknown;
+      };
+      const rawData = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+      if (!rawData) {
+        res.status(400).json({ error: 'กรุณาแนบรูปสลิปโอนเงิน' });
+        return;
+      }
+
+      let mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'image/jpeg';
+      let base64Payload = rawData;
+      const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(rawData);
+      if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase();
+        base64Payload = dataUrlMatch[2];
+      }
+
+      if (!ALLOWED_SLIP_MIME.has(mimeType)) {
+        res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูป JPG, PNG หรือ WebP เท่านั้น' });
+        return;
+      }
+
+      const estimatedBytes = Math.floor((base64Payload.length * 3) / 4);
+      if (estimatedBytes > MAX_SLIP_BYTES + 1024) {
+        res.status(413).json({ error: 'ขนาดรูปสลิปต้องไม่เกิน 5 MB' });
+        return;
+      }
+
+      const imageBuffer = Buffer.from(base64Payload, 'base64');
+      if (imageBuffer.length === 0 || imageBuffer.length > MAX_SLIP_BYTES) {
+        res.status(400).json({ error: 'ไฟล์รูปสลิปไม่ถูกต้องหรือมีขนาดเกิน 5 MB' });
+        return;
+      }
+
+      let expectedAmount: number | undefined;
+      if (body.expectedAmount !== undefined && body.expectedAmount !== null && body.expectedAmount !== '') {
+        const parsedAmount = Number(body.expectedAmount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount < 0 || parsedAmount > 10_000_000) {
+          res.status(400).json({ error: 'ยอดเงินที่ต้องการตรวจสอบไม่ถูกต้อง' });
+          return;
+        }
+        expectedAmount = parsedAmount;
+      }
+
+      const result = await verifySlipImageBuffer(imageBuffer, mimeType, expectedAmount);
+      res.json(result);
+    } catch (err) {
+      console.error('Slip verification error:', err);
+      res.status(502).json({
+        ok: false,
+        configured: true,
+        provider: 'none',
+        status: 'error',
+        message: 'ไม่สามารถเชื่อมต่อบริการตรวจสลิปได้ชั่วคราว',
+      });
+    }
+  });
+
+  app.post('/api/line/notify-receipt', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const receipt = (req.body as { receipt?: Record<string, unknown> })?.receipt;
+      if (!receipt || typeof receipt !== 'object') {
+        res.status(400).json({ error: 'ไม่พบข้อมูลใบเสร็จสำหรับส่งแจ้งเตือน' });
+        return;
+      }
+
+      const receiptNo = String(receipt.receiptNo || '').trim().slice(0, 60);
+      const grandTotal = Number(receipt.grandTotal);
+      if (!receiptNo || !Number.isFinite(grandTotal) || grandTotal < 0) {
+        res.status(400).json({ error: 'ข้อมูลเลขที่บิลหรือยอดสุทธิไม่ถูกต้อง' });
+        return;
+      }
+
+      const msg = formatReceiptLineMessage({
+        receiptNo,
+        tableName: String(receipt.tableName || '-').trim().slice(0, 80),
+        customerName: String(receipt.customerName || 'ลูกค้าทั่วไป').trim().slice(0, 100),
+        cashierName: String(receipt.cashierName || 'พนักงาน').trim().slice(0, 80),
+        grandTotal,
+        paymentMethod: String(receipt.paymentMethod || 'cash'),
+        slipVerified: receipt.slipVerified === true,
+        slipRef: typeof receipt.slipRef === 'string' ? receipt.slipRef.trim().slice(0, 80) : undefined,
+        slipSender: typeof receipt.slipSender === 'string' ? receipt.slipSender.trim().slice(0, 100) : undefined,
+      });
+
+      const result = await linePushText(msg);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      console.error('LINE receipt notify error:', err);
+      res.status(502).json({ ok: false, error: 'ส่งข้อความแจ้งเตือนเข้า LINE OA ไม่สำเร็จ' });
+    }
+  });
+
+  app.post('/api/line/test', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    if (req.firebaseAuth?.role !== 'owner') {
+      res.status(403).json({ error: 'เฉพาะเจ้าของร้านเท่านั้นที่ทดสอบส่งข้อความได้' });
+      return;
+    }
+    try {
+      const nowStr = new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
+      const result = await linePushText(
+        `✅ ทดสอบการเชื่อมต่อ LINE OA สำเร็จ\nร้าน: TEMKIW ACADEMY POS\nเวลา: ${nowStr}`
+      );
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      console.error('LINE test push error:', err);
+      res.status(502).json({ ok: false, error: 'ไม่สามารถเชื่อมต่อ LINE Messaging API ได้' });
     }
   });
 

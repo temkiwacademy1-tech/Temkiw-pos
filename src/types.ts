@@ -104,6 +104,9 @@ export interface Receipt {
   paymentMethod: PaymentMethod;
   cashReceived: number;
   changeAmount: number;
+  slipVerified?: boolean;
+  slipRef?: string;
+  slipSender?: string;
   status: 'paid' | 'voided';
   voidReason?: string;
   voidedBy?: string;
